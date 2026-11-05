@@ -1,0 +1,36 @@
+{
+  "name": "daymark",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daymark — Cross-Platform Personal Work & Time Tracker",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace=@daymark/web run dev",
+    "dev:mobile": "npm --workspace=@daymark/mobile start",
+    "build:web": "npm --workspace=@daymark/web run build",
+    "test": "npm --workspace=@daymark/shared test",
+    "typecheck": "npm run --workspaces --if-present typecheck"
+  },
+  "keywords": [
+    "productivity",
+    "work-tracker",
+    "time-tracker",
+    "calendar",
+    "supabase",
+    "expo",
+    "react"
+  ],
+  "author": "Daymark Team",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.0"
+  }
+}
