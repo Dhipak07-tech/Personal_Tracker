@@ -2,7 +2,7 @@ import React from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   Calendar as CalendarIcon,
-  ListTodo,
+  Layers,
   TrendingUp,
   Settings as SettingsIcon,
   CheckCircle2,
@@ -21,7 +21,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onCloseMobile }) => {
 
   const navItems = [
     { to: '/', label: 'Calendar', icon: CalendarIcon },
-    { to: '/weekly-plan', label: 'Weekly Plan', icon: ListTodo },
+    { to: '/plans', label: 'My Plans', icon: Layers },
     { to: '/performance', label: 'Performance', icon: TrendingUp },
     { to: '/settings', label: 'Settings', icon: SettingsIcon },
   ];

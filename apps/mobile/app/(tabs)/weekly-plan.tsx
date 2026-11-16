@@ -5,99 +5,199 @@ import {
   TextInput,
   TouchableOpacity,
   FlatList,
+  Modal,
   StyleSheet,
-  SafeAreaView
+  SafeAreaView,
+  ScrollView
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { WorkItem, validateWorkItemName, parseLocalDate } from '@daymark/shared';
+import {
+  Plan,
+  PlanType,
+  PlanFilter,
+  WorkItem,
+  validateDateRange,
+  validateWorkItemName,
+  getTodayDateString,
+  formatShortDate
+} from '@daymark/shared';
 import { useMobileTheme } from '../../context/MobileThemeContext';
 import { useMobileData } from '../../context/MobileDataContext';
 
-export default function WeeklyPlanScreen() {
+export default function MyPlansScreen() {
   const { colors } = useMobileTheme();
   const {
-    selectedWeekStart,
+    plans,
     workItems,
-    plannedItems,
+    selectedDate,
+    createPlan,
+    deletePlan,
     createWorkItem,
-    updateWorkItem,
-    toggleWeeklyPlanItem,
     seedDemoScenario
   } = useMobileData();
 
-  const [name, setName] = useState('');
-  const [desc, setDesc] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [activeFilter, setActiveFilter] = useState<PlanFilter>('all');
+  const [modalType, setModalType] = useState<'DAILY' | 'DATE_RANGE' | null>(null);
 
-  const plannedIds = new Set(plannedItems.map((p) => p.id));
-  const activeItems = workItems.filter((w) => !w.is_archived);
+  // Form states
+  const [planName, setPlanName] = useState('');
+  const [startDate, setStartDate] = useState(selectedDate || getTodayDateString());
+  const [endDate, setEndDate] = useState(selectedDate || getTodayDateString());
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const startDay = parseLocalDate(selectedWeekStart);
-  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const weekLabel = `Week of ${monthNames[startDay.getMonth()]} ${startDay.getDate()}, ${startDay.getFullYear()}`;
+  // Quick activity creation
+  const [newActName, setNewActName] = useState('');
+  const [showAddAct, setShowAddAct] = useState(false);
 
-  const handleCreate = async () => {
-    const val = validateWorkItemName(name);
+  const openCreateModal = (type: 'DAILY' | 'DATE_RANGE') => {
+    setModalType(type);
+    setPlanName('');
+    const baseDate = selectedDate || getTodayDateString();
+    setStartDate(baseDate);
+    setEndDate(baseDate);
+    setSelectedIds([]);
+    setFormError(null);
+    setShowAddAct(false);
+  };
+
+  const closeModal = () => {
+    setModalType(null);
+    setFormError(null);
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleQuickAdd = async () => {
+    const val = validateWorkItemName(newActName);
     if (!val.isValid) {
-      setError(val.error || 'Invalid name');
+      setFormError(val.error || 'Invalid name');
       return;
     }
-    setError(null);
+    setFormError(null);
     try {
-      await createWorkItem(name.trim(), desc.trim() || null);
-      setName('');
-      setDesc('');
+      const created = await createWorkItem(newActName.trim());
+      setSelectedIds((prev) => [...prev, created.id]);
+      setNewActName('');
+      setShowAddAct(false);
     } catch (e: any) {
-      setError(e.message || 'Failed to create item');
+      setFormError(e.message || 'Failed to add activity');
     }
   };
+
+  const handleSavePlan = async () => {
+    if (modalType === 'DATE_RANGE') {
+      const rangeCheck = validateDateRange(startDate, endDate);
+      if (!rangeCheck.isValid) {
+        setFormError(rangeCheck.error || 'Invalid date range');
+        return;
+      }
+    }
+
+    if (selectedIds.length === 0) {
+      setFormError('Please select at least one activity.');
+      return;
+    }
+
+    try {
+      await createPlan({
+        name: planName.trim() || null,
+        plan_type: modalType!,
+        start_date: startDate,
+        end_date: modalType === 'DAILY' ? startDate : endDate,
+        work_item_ids: selectedIds
+      });
+      closeModal();
+    } catch (e: any) {
+      setFormError(e.message || 'Failed to save plan');
+    }
+  };
+
+  const today = getTodayDateString();
+  const filteredPlans = plans.filter((p) => {
+    if (activeFilter === 'daily') return p.plan_type === 'DAILY';
+    if (activeFilter === 'date_range') return p.plan_type === 'DATE_RANGE';
+    if (activeFilter === 'upcoming') return p.end_date >= today;
+    if (activeFilter === 'past') return p.end_date < today;
+    return true;
+  });
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
       <FlatList
-        data={activeItems}
+        data={filteredPlans}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.scrollContent}
         ListHeaderComponent={
           <View>
             <View style={styles.header}>
-              <Text style={[styles.subTitle, { color: colors.textSecondary }]}>Weekly Planning</Text>
-              <Text style={[styles.mainTitle, { color: colors.textPrimary }]}>{weekLabel}</Text>
+              <Text style={[styles.subTitle, { color: colors.textSecondary }]}>Flexible Scheduling</Text>
+              <Text style={[styles.mainTitle, { color: colors.textPrimary }]}>My Plans</Text>
               <Text style={[styles.explanation, { color: colors.textSecondary }]}>
-                Selected activities appear automatically on every day of this week.
+                Create daily plans for specific dates or date-range plans.
               </Text>
             </View>
 
-            {/* Form to add item */}
-            <View style={[styles.formCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <Text style={[styles.formTitle, { color: colors.textPrimary }]}>Add New Activity</Text>
-              <TextInput
-                style={[styles.input, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.cardSubtle }]}
-                placeholder="Activity name (e.g. Java Development)..."
-                placeholderTextColor={colors.textMuted}
-                value={name}
-                onChangeText={setName}
-              />
-              {error && <Text style={styles.errorText}>{error}</Text>}
-
-              <TextInput
-                style={[styles.input, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.cardSubtle, marginTop: 8 }]}
-                placeholder="Optional description..."
-                placeholderTextColor={colors.textMuted}
-                value={desc}
-                onChangeText={setDesc}
-              />
+            {/* Quick Action Buttons */}
+            <View style={styles.actionButtonsRow}>
+              <TouchableOpacity
+                onPress={() => openCreateModal('DAILY')}
+                style={[styles.actionBtn, { borderColor: colors.border, backgroundColor: colors.card }]}
+              >
+                <Ionicons name="calendar-outline" size={15} color={colors.accent} style={{ marginRight: 6 }} />
+                <Text style={[styles.actionBtnText, { color: colors.textPrimary }]}>+ Daily Plan</Text>
+              </TouchableOpacity>
 
               <TouchableOpacity
-                onPress={handleCreate}
-                style={[styles.submitBtn, { backgroundColor: colors.accent }]}
+                onPress={() => openCreateModal('DATE_RANGE')}
+                style={[styles.actionBtn, { backgroundColor: colors.accent, borderColor: colors.accent }]}
               >
-                <Ionicons name="add" size={16} color="#FFFFFF" style={{ marginRight: 4 }} />
-                <Text style={styles.submitBtnText}>Add Activity to Plan</Text>
+                <Ionicons name="layers-outline" size={15} color="#FFFFFF" style={{ marginRight: 6 }} />
+                <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>+ Date Range</Text>
               </TouchableOpacity>
             </View>
 
-            {workItems.length === 0 && (
+            {/* Filter Pills */}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
+              {[
+                { id: 'all', label: `All (${plans.length})` },
+                { id: 'daily', label: 'Daily' },
+                { id: 'date_range', label: 'Date Range' },
+                { id: 'upcoming', label: 'Upcoming' },
+                { id: 'past', label: 'Past' }
+              ].map((tab) => {
+                const isActive = activeFilter === tab.id;
+                return (
+                  <TouchableOpacity
+                    key={tab.id}
+                    onPress={() => setActiveFilter(tab.id as PlanFilter)}
+                    style={[
+                      styles.filterPill,
+                      {
+                        backgroundColor: isActive ? colors.accentLight : colors.card,
+                        borderColor: isActive ? colors.accent : colors.border
+                      }
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.filterPillText,
+                        { color: isActive ? colors.accent : colors.textSecondary },
+                        isActive && { fontWeight: '700' }
+                      ]}
+                    >
+                      {tab.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {plans.length === 0 && (
               <TouchableOpacity
                 onPress={seedDemoScenario}
                 style={[styles.seedBtn, { backgroundColor: colors.cardSubtle, borderColor: colors.border }]}
@@ -111,60 +211,234 @@ export default function WeeklyPlanScreen() {
 
             <View style={styles.listSectionHeader}>
               <Text style={[styles.listSectionTitle, { color: colors.textPrimary }]}>
-                Activities in Week ({plannedItems.length} active)
+                Created Plans ({filteredPlans.length})
               </Text>
             </View>
           </View>
         }
-        renderItem={({ item }: { item: WorkItem }) => {
-          const isPlanned = plannedIds.has(item.id);
-          return (
-            <View
-              style={[
-                styles.itemRow,
-                {
-                  backgroundColor: isPlanned ? colors.accentLight : colors.card,
-                  borderColor: isPlanned ? colors.accent : colors.border
-                }
-              ]}
-            >
-              <TouchableOpacity
-                onPress={() => toggleWeeklyPlanItem(item.id)}
-                style={[
-                  styles.checkbox,
-                  {
-                    backgroundColor: isPlanned ? colors.accent : 'transparent',
-                    borderColor: isPlanned ? colors.accent : colors.border
-                  }
-                ]}
-              >
-                {isPlanned && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
-              </TouchableOpacity>
+        renderItem={({ item }: { item: Plan }) => {
+          const isDaily = item.plan_type === 'DAILY';
+          const items = item.items || [];
 
-              <View style={styles.itemTextContainer}>
-                <Text style={[styles.itemName, { color: colors.textPrimary }]}>{item.name}</Text>
-                {item.description ? (
-                  <Text style={[styles.itemDesc, { color: colors.textSecondary }]}>{item.description}</Text>
-                ) : null}
+          return (
+            <View style={[styles.planCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.planCardTop}>
+                <View style={styles.planCardTitleCol}>
+                  <View style={styles.typeBadgeRow}>
+                    <View
+                      style={[
+                        styles.typeBadge,
+                        {
+                          backgroundColor: isDaily ? colors.inProgressBg : colors.completedBg,
+                          borderColor: isDaily ? colors.inProgress : colors.completed
+                        }
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.typeBadgeText,
+                          { color: isDaily ? colors.inProgress : colors.completed }
+                        ]}
+                      >
+                        {isDaily ? 'DAILY' : 'RANGE'}
+                      </Text>
+                    </View>
+                    <Text style={[styles.planName, { color: colors.textPrimary }]}>
+                      {item.name || (isDaily ? `Plan for ${item.start_date}` : `Plan ${item.start_date} to ${item.end_date}`)}
+                    </Text>
+                  </View>
+
+                  <Text style={[styles.planDates, { color: colors.textSecondary }]}>
+                    {isDaily
+                      ? formatShortDate(item.start_date)
+                      : `${formatShortDate(item.start_date)} → ${formatShortDate(item.end_date)}`}
+                    {' • '}
+                    {items.length} {items.length === 1 ? 'activity' : 'activities'}
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  onPress={() => deletePlan(item.id)}
+                  style={styles.deleteBtn}
+                >
+                  <Ionicons name="trash-outline" size={16} color={colors.textMuted} />
+                </TouchableOpacity>
               </View>
 
-              <TouchableOpacity
-                onPress={() => updateWorkItem(item.id, { is_archived: true })}
-                style={styles.archiveBtn}
-              >
-                <Ionicons name="archive-outline" size={16} color={colors.textMuted} />
-              </TouchableOpacity>
+              {/* Activity Chips */}
+              <View style={styles.activityChipsRow}>
+                {items.map((act) => (
+                  <View
+                    key={act.id}
+                    style={[styles.activityChip, { backgroundColor: colors.cardSubtle, borderColor: colors.border }]}
+                  >
+                    <Text style={[styles.activityChipText, { color: colors.textPrimary }]}>
+                      {act.name}
+                    </Text>
+                  </View>
+                ))}
+              </View>
             </View>
           );
         }}
         ListEmptyComponent={
           <View style={[styles.emptyBox, { borderColor: colors.border, backgroundColor: colors.card }]}>
             <Text style={[styles.emptyBoxText, { color: colors.textSecondary }]}>
-              No activities yet. Use the form above to create your first activity.
+              No plans found. Tap "+ Daily Plan" or "+ Date Range" to create one.
             </Text>
           </View>
         }
       />
+
+      {/* Create Plan Modal */}
+      {modalType && (
+        <Modal visible transparent animationType="fade" onRequestClose={closeModal}>
+          <View style={styles.modalOverlay}>
+            <View style={[styles.modalContent, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
+                <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+                  {modalType === 'DAILY' ? 'Create Daily Plan' : 'Create Date Range Plan'}
+                </Text>
+                <TouchableOpacity onPress={closeModal} style={styles.closeBtn}>
+                  <Ionicons name="close" size={20} color={colors.textMuted} />
+                </TouchableOpacity>
+              </View>
+
+              {formError && (
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{formError}</Text>
+                </View>
+              )}
+
+              <ScrollView style={{ maxHeight: 380 }}>
+                {/* Plan Name */}
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Plan Name (Optional)</Text>
+                <TextInput
+                  style={[styles.input, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.cardSubtle }]}
+                  placeholder={modalType === 'DAILY' ? 'e.g. Focus Day, Exam Day...' : 'e.g. Sprint, Workout Cycle...'}
+                  placeholderTextColor={colors.textMuted}
+                  value={planName}
+                  onChangeText={setPlanName}
+                />
+
+                {/* Dates */}
+                {modalType === 'DAILY' ? (
+                  <View style={{ marginTop: 10 }}>
+                    <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Plan Date (YYYY-MM-DD)</Text>
+                    <TextInput
+                      style={[styles.input, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.cardSubtle }]}
+                      placeholder="YYYY-MM-DD"
+                      placeholderTextColor={colors.textMuted}
+                      value={startDate}
+                      onChangeText={(t) => {
+                        setStartDate(t);
+                        setEndDate(t);
+                      }}
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.dateInputsRow}>
+                    <View style={{ flex: 1, marginRight: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Start Date</Text>
+                      <TextInput
+                        style={[styles.input, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.cardSubtle }]}
+                        placeholder="YYYY-MM-DD"
+                        placeholderTextColor={colors.textMuted}
+                        value={startDate}
+                        onChangeText={setStartDate}
+                      />
+                    </View>
+                    <View style={{ flex: 1, marginLeft: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>End Date</Text>
+                      <TextInput
+                        style={[styles.input, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.cardSubtle }]}
+                        placeholder="YYYY-MM-DD"
+                        placeholderTextColor={colors.textMuted}
+                        value={endDate}
+                        onChangeText={setEndDate}
+                      />
+                    </View>
+                  </View>
+                )}
+
+                {/* Activity Selection */}
+                <View style={styles.selectHeaderRow}>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Select Activities *</Text>
+                  <TouchableOpacity onPress={() => setShowAddAct(!showAddAct)}>
+                    <Text style={[styles.addActLink, { color: colors.accent }]}>
+                      {showAddAct ? 'Cancel' : '+ New'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {showAddAct && (
+                  <View style={[styles.quickAddActBox, { backgroundColor: colors.cardSubtle, borderColor: colors.border }]}>
+                    <TextInput
+                      style={[styles.input, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.card, marginBottom: 6 }]}
+                      placeholder="Activity name (e.g. Java Development)..."
+                      placeholderTextColor={colors.textMuted}
+                      value={newActName}
+                      onChangeText={setNewActName}
+                    />
+                    <TouchableOpacity
+                      onPress={handleQuickAdd}
+                      style={[styles.quickAddBtn, { backgroundColor: colors.accent }]}
+                    >
+                      <Text style={styles.quickAddBtnText}>Add</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                <View style={[styles.activityListContainer, { borderColor: colors.border, backgroundColor: colors.cardSubtle }]}>
+                  {workItems.filter((w) => !w.is_archived).map((item) => {
+                    const isSelected = selectedIds.includes(item.id);
+                    return (
+                      <TouchableOpacity
+                        key={item.id}
+                        onPress={() => toggleSelect(item.id)}
+                        style={[
+                          styles.actSelectItem,
+                          {
+                            backgroundColor: isSelected ? colors.accentLight : 'transparent'
+                          }
+                        ]}
+                      >
+                        <Ionicons
+                          name={isSelected ? 'checkbox' : 'square-outline'}
+                          size={18}
+                          color={isSelected ? colors.accent : colors.textMuted}
+                          style={{ marginRight: 8 }}
+                        />
+                        <Text
+                          style={[
+                            styles.actSelectName,
+                            { color: isSelected ? colors.accent : colors.textPrimary },
+                            isSelected && { fontWeight: '700' }
+                          ]}
+                        >
+                          {item.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+
+              <View style={[styles.modalActions, { borderTopColor: colors.border }]}>
+                <TouchableOpacity onPress={closeModal} style={styles.modalCancelBtn}>
+                  <Text style={[styles.modalCancelText, { color: colors.textSecondary }]}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleSavePlan}
+                  style={[styles.modalSaveBtn, { backgroundColor: colors.accent }]}
+                >
+                  <Text style={styles.modalSaveText}>Save Plan</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
     </SafeAreaView>
   );
 }
@@ -178,7 +452,7 @@ const styles = StyleSheet.create({
     paddingBottom: 32
   },
   header: {
-    marginBottom: 16
+    marginBottom: 14
   },
   subTitle: {
     fontSize: 11,
@@ -195,41 +469,37 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 4
   },
-  formCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 16,
-    marginBottom: 16
+  actionButtonsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 14
   },
-  formTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    marginBottom: 10
-  },
-  input: {
-    borderRadius: 8,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13
-  },
-  errorText: {
-    fontSize: 11,
-    color: '#EF4444',
-    marginTop: 4
-  },
-  submitBtn: {
+  actionBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 10,
-    borderRadius: 8,
-    marginTop: 12
+    borderRadius: 10,
+    borderWidth: 1
   },
-  submitBtnText: {
-    color: '#FFFFFF',
-    fontSize: 13,
+  actionBtnText: {
+    fontSize: 12,
     fontWeight: '600'
+  },
+  filterRow: {
+    marginBottom: 14
+  },
+  filterPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginRight: 6
+  },
+  filterPillText: {
+    fontSize: 11,
+    fontWeight: '500'
   },
   seedBtn: {
     flexDirection: 'row',
@@ -251,44 +521,197 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600'
   },
-  itemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  planCard: {
     borderRadius: 12,
     borderWidth: 1,
-    padding: 12,
-    marginBottom: 8
+    padding: 14,
+    marginBottom: 10
   },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
+  planCardTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start'
+  },
+  planCardTitleCol: {
+    flex: 1,
+    marginRight: 8
+  },
+  typeBadgeRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10
+    marginBottom: 4
   },
-  itemTextContainer: {
-    flex: 1
+  typeBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    borderWidth: 1,
+    marginRight: 6
   },
-  itemName: {
+  typeBadgeText: {
+    fontSize: 9,
+    fontWeight: '700'
+  },
+  planName: {
     fontSize: 14,
     fontWeight: '600'
   },
-  itemDesc: {
+  planDates: {
     fontSize: 11,
     marginTop: 2
   },
-  archiveBtn: {
+  deleteBtn: {
     padding: 6
+  },
+  activityChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 10
+  },
+  activityChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1
+  },
+  activityChipText: {
+    fontSize: 11
   },
   emptyBox: {
     borderRadius: 12,
     borderWidth: 1,
-    padding: 20,
+    padding: 24,
     alignItems: 'center'
   },
   emptyBoxText: {
+    fontSize: 12,
+    textAlign: 'center'
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16
+  },
+  modalContent: {
+    width: '100%',
+    maxWidth: 360,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 16
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    marginBottom: 12
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '700'
+  },
+  closeBtn: {
+    padding: 4
+  },
+  errorBox: {
+    backgroundColor: '#FEF2F2',
+    padding: 8,
+    borderRadius: 8,
+    marginBottom: 10
+  },
+  errorText: {
+    color: '#EF4444',
+    fontSize: 11
+  },
+  fieldLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 4
+  },
+  input: {
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     fontSize: 12
+  },
+  dateInputsRow: {
+    flexDirection: 'row',
+    marginTop: 10
+  },
+  selectHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 12,
+    marginBottom: 4
+  },
+  addActLink: {
+    fontSize: 11,
+    fontWeight: '600'
+  },
+  quickAddActBox: {
+    borderRadius: 8,
+    borderWidth: 1,
+    padding: 8,
+    marginBottom: 8
+  },
+  quickAddBtn: {
+    alignSelf: 'flex-end',
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 6
+  },
+  quickAddBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '600'
+  },
+  activityListContainer: {
+    borderRadius: 8,
+    borderWidth: 1,
+    maxHeight: 140,
+    padding: 4
+  },
+  actSelectItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 6
+  },
+  actSelectName: {
+    fontSize: 12
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    marginTop: 14,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    gap: 8
+  },
+  modalCancelBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7
+  },
+  modalCancelText: {
+    fontSize: 12,
+    fontWeight: '500'
+  },
+  modalSaveBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8
+  },
+  modalSaveText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600'
   }
 });

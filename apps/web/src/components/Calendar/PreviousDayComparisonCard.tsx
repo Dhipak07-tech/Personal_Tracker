@@ -149,3 +149,4 @@ export const PreviousDayComparisonCard: React.FC = () => {
     </div>
   );
 };
+

@@ -37,9 +37,9 @@ export default function TabLayout() {
       <Tabs.Screen
         name="weekly-plan"
         options={{
-          title: 'Weekly Plan',
+          title: 'My Plans',
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="list-outline" size={size || 22} color={color} />
+            <Ionicons name="layers-outline" size={size || 22} color={color} />
           )
         }}
       />

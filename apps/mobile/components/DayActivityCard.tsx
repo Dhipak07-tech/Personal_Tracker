@@ -1,5 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  Modal,
+  ActivityIndicator,
+  Pressable
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   WorkItem,
@@ -7,7 +16,8 @@ import {
   CompletionStatus,
   UNFINISHED_REASONS,
   minutesToHoursAndMinutes,
-  hoursAndMinutesToMinutes
+  hoursAndMinutesToMinutes,
+  validateCompletionDuration
 } from '@daymark/shared';
 import { useMobileTheme } from '../context/MobileThemeContext';
 import { useMobileData } from '../context/MobileDataContext';
@@ -30,6 +40,14 @@ export const DayActivityCard: React.FC<DayActivityCardProps> = ({ item, log }) =
   const [hours, setHours] = useState<string>(initialTime.hours ? String(initialTime.hours) : '');
   const [minutes, setMinutes] = useState<string>(initialTime.minutes ? String(initialTime.minutes) : '');
 
+  // Completion validation modal state
+  const [isCompletionModalOpen, setIsCompletionModalOpen] = useState(false);
+  const [modalHours, setModalHours] = useState<string>('');
+  const [modalMinutes, setModalMinutes] = useState<string>('');
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isSubmittingCompletion, setIsSubmittingCompletion] = useState(false);
+  const [showCompletionSuccess, setShowCompletionSuccess] = useState(false);
+
   const [selectedReason, setSelectedReason] = useState<string>(() => {
     if (!currentReason) return '';
     return (UNFINISHED_REASONS as readonly string[]).includes(currentReason) ? currentReason : 'Other';
@@ -46,6 +64,9 @@ export const DayActivityCard: React.FC<DayActivityCardProps> = ({ item, log }) =
     const t = minutesToHoursAndMinutes(log?.duration_minutes || 0);
     setHours(t.hours ? String(t.hours) : '');
     setMinutes(t.minutes ? String(t.minutes) : '');
+    setModalHours(t.hours > 0 ? String(t.hours) : '');
+    setModalMinutes(t.minutes > 0 ? String(t.minutes) : '');
+
     const r = log?.reason || '';
     if ((UNFINISHED_REASONS as readonly string[]).includes(r)) {
       setSelectedReason(r);
@@ -62,6 +83,21 @@ export const DayActivityCard: React.FC<DayActivityCardProps> = ({ item, log }) =
   }, [log]);
 
   const handleStatusChange = async (newStatus: CompletionStatus) => {
+    if (newStatus === 'completed') {
+      // If already completed, do not reopen completion modal
+      if (currentStatus === 'completed') {
+        return;
+      }
+      // Mandatory condition: Open completion modal
+      setModalError(null);
+      const hNum = parseInt(hours, 10) || 0;
+      const mNum = parseInt(minutes, 10) || 0;
+      setModalHours(hNum > 0 ? String(hNum) : '');
+      setModalMinutes(mNum > 0 ? String(mNum) : '');
+      setIsCompletionModalOpen(true);
+      return;
+    }
+
     let effectiveReason: string | null = null;
     if (newStatus === 'not_completed') {
       effectiveReason = selectedReason === 'Other' ? customReason : selectedReason || 'Other';
@@ -70,6 +106,39 @@ export const DayActivityCard: React.FC<DayActivityCardProps> = ({ item, log }) =
     const m = parseInt(minutes, 10) || 0;
     const totalMinutes = hoursAndMinutesToMinutes(h, m);
     await logWork(item.id, totalMinutes, newStatus, effectiveReason, notes);
+  };
+
+  const handleConfirmCompletion = async () => {
+    setModalError(null);
+
+    const validation = validateCompletionDuration(modalHours, modalMinutes);
+    if (!validation.isValid) {
+      setModalError(validation.error || 'Please enter valid hours and minutes.');
+      return;
+    }
+
+    const hNum = parseInt(modalHours || '0', 10);
+    const mNum = parseInt(modalMinutes || '0', 10);
+    const totalMinutes = hNum * 60 + mNum;
+
+    setIsSubmittingCompletion(true);
+    try {
+      await logWork(item.id, totalMinutes, 'completed', null, notes);
+      setHours(hNum > 0 ? String(hNum) : '');
+      setMinutes(mNum > 0 ? String(mNum) : '');
+      setIsCompletionModalOpen(false);
+      setShowCompletionSuccess(true);
+      setTimeout(() => setShowCompletionSuccess(false), 2500);
+    } catch (err: any) {
+      setModalError(err?.message || 'Failed to save completed status. Please try again.');
+    } finally {
+      setIsSubmittingCompletion(false);
+    }
+  };
+
+  const handleCancelCompletion = () => {
+    setIsCompletionModalOpen(false);
+    setModalError(null);
   };
 
   const handleTimeBlur = async () => {
@@ -234,6 +303,16 @@ export const DayActivityCard: React.FC<DayActivityCardProps> = ({ item, log }) =
         </TouchableOpacity>
       </View>
 
+      {/* Success banner if just completed */}
+      {showCompletionSuccess && (
+        <View style={[styles.successBanner, { backgroundColor: colors.completedBg, borderColor: colors.completed }]}>
+          <Ionicons name="checkmark-circle" size={14} color={colors.completed} />
+          <Text style={[styles.successText, { color: colors.completed }]}>
+            Activity completed and time recorded!
+          </Text>
+        </View>
+      )}
+
       {/* Reason for unfinished work */}
       {currentStatus === 'not_completed' && (
         <View style={[styles.reasonContainer, { borderTopColor: colors.border }]}>
@@ -310,6 +389,147 @@ export const DayActivityCard: React.FC<DayActivityCardProps> = ({ item, log }) =
           onBlur={handleNotesBlur}
         />
       )}
+
+      {/* Completion Time Validation Modal */}
+      <Modal
+        visible={isCompletionModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={handleCancelCompletion}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={handleCancelCompletion}
+        >
+          <Pressable
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border
+              }
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderLeft}>
+                <Ionicons name="time" size={18} color={colors.completed} />
+                <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+                  Complete Activity
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={handleCancelCompletion}
+                style={styles.modalCloseBtn}
+                disabled={isSubmittingCompletion}
+              >
+                <Ionicons name="close" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            {/* Activity Info */}
+            <View style={[styles.modalActivityBox, { backgroundColor: colors.cardSubtle, borderColor: colors.border }]}>
+              <Text style={[styles.modalActivityLabel, { color: colors.textSecondary }]}>Activity</Text>
+              <Text style={[styles.modalActivityName, { color: colors.textPrimary }]}>{item.name}</Text>
+            </View>
+
+            {/* Prompt */}
+            <Text style={[styles.modalPromptText, { color: colors.textSecondary }]}>
+              Please enter the actual time spent on this activity to confirm completion:
+            </Text>
+
+            {/* Time inputs */}
+            <View style={styles.modalTimeRow}>
+              <View style={styles.modalInputGroup}>
+                <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Hours</Text>
+                <TextInput
+                  style={[
+                    styles.modalInput,
+                    {
+                      color: colors.textPrimary,
+                      backgroundColor: colors.cardSubtle,
+                      borderColor: colors.border
+                    }
+                  ]}
+                  value={modalHours}
+                  onChangeText={(text) => {
+                    setModalHours(text);
+                    if (modalError) setModalError(null);
+                  }}
+                  placeholder="0"
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType="number-pad"
+                  maxLength={2}
+                  autoFocus
+                />
+              </View>
+
+              <Text style={[styles.timeSeparator, { color: colors.textMuted }]}>:</Text>
+
+              <View style={styles.modalInputGroup}>
+                <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Minutes</Text>
+                <TextInput
+                  style={[
+                    styles.modalInput,
+                    {
+                      color: colors.textPrimary,
+                      backgroundColor: colors.cardSubtle,
+                      borderColor: colors.border
+                    }
+                  ]}
+                  value={modalMinutes}
+                  onChangeText={(text) => {
+                    setModalMinutes(text);
+                    if (modalError) setModalError(null);
+                  }}
+                  placeholder="00"
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType="number-pad"
+                  maxLength={2}
+                />
+              </View>
+            </View>
+
+            {/* Error Message */}
+            {modalError && (
+              <View style={[styles.modalErrorBox, { backgroundColor: colors.incompleteBg, borderColor: colors.incomplete }]}>
+                <Ionicons name="alert-circle" size={14} color={colors.incomplete} />
+                <Text style={[styles.modalErrorText, { color: colors.incomplete }]}>
+                  {modalError}
+                </Text>
+              </View>
+            )}
+
+            {/* Modal Actions */}
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                onPress={handleCancelCompletion}
+                style={[styles.cancelBtn, { borderColor: colors.border }]}
+                disabled={isSubmittingCompletion}
+              >
+                <Text style={[styles.cancelBtnText, { color: colors.textSecondary }]}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={handleConfirmCompletion}
+                style={[
+                  styles.confirmBtn,
+                  { backgroundColor: colors.completed },
+                  isSubmittingCompletion && { opacity: 0.7 }
+                ]}
+                disabled={isSubmittingCompletion}
+              >
+                {isSubmittingCompletion ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.confirmBtnText}>Confirm Completion</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 };
@@ -376,6 +596,20 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '600'
   },
+  successBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 8
+  },
+  successText: {
+    fontSize: 11,
+    fontWeight: '500'
+  },
   reasonContainer: {
     marginTop: 6,
     paddingTop: 8,
@@ -431,5 +665,140 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     fontSize: 12,
     marginTop: 6
+  },
+  // Modal styles
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 380,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 8
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14
+  },
+  modalHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '600'
+  },
+  modalCloseBtn: {
+    padding: 4
+  },
+  modalActivityBox: {
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 12
+  },
+  modalActivityLabel: {
+    fontSize: 10,
+    textTransform: 'uppercase',
+    fontWeight: '600',
+    letterSpacing: 0.5,
+    marginBottom: 2
+  },
+  modalActivityName: {
+    fontSize: 14,
+    fontWeight: '600'
+  },
+  modalPromptText: {
+    fontSize: 12,
+    marginBottom: 14
+  },
+  modalTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    marginBottom: 14
+  },
+  modalInputGroup: {
+    alignItems: 'center',
+    flex: 1
+  },
+  inputLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+    marginBottom: 6
+  },
+  modalInput: {
+    width: '100%',
+    maxWidth: 90,
+    height: 48,
+    borderRadius: 8,
+    borderWidth: 1,
+    textAlign: 'center',
+    fontSize: 18,
+    fontWeight: '600'
+  },
+  timeSeparator: {
+    fontSize: 22,
+    fontWeight: '600',
+    marginTop: 18
+  },
+  modalErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 14
+  },
+  modalErrorText: {
+    fontSize: 12,
+    flex: 1
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 4
+  },
+  cancelBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
+  cancelBtnText: {
+    fontSize: 13,
+    fontWeight: '500'
+  },
+  confirmBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    borderRadius: 8,
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
+  confirmBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600'
   }
 });
+
+

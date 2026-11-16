@@ -2,12 +2,10 @@ import React, { useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
-  Calendar as CalendarIcon,
-  Check
+  Calendar as CalendarIcon
 } from 'lucide-react';
 import {
   SHORT_DAYS_OF_WEEK,
-  formatShortDate,
   parseLocalDate,
   calculateDailyMetrics
 } from '@daymark/shared';
@@ -19,7 +17,7 @@ export const WeekHeader: React.FC = () => {
     selectedDate,
     selectedWeekStart,
     weekDays,
-    plannedItems,
+    scheduledForWeek,
     dailyLogs,
     setSelectedDate,
     navigateToToday,
@@ -85,7 +83,7 @@ export const WeekHeader: React.FC = () => {
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <div className="w-[1px] h-4 bg-paper-border dark:bg-charcoal-border" />
+            <div className="w-[1px] h-4 bg-paper-border dark:border-charcoal-border" />
             <button
               onClick={navigateToNextWeek}
               className="p-1.5 hover:bg-paper-card dark:hover:bg-charcoal-card text-ink-secondary dark:text-gray-400 hover:text-ink-primary dark:hover:text-white transition-colors"
@@ -105,8 +103,9 @@ export const WeekHeader: React.FC = () => {
           const dayNumber = parseLocalDate(dateStr).getDate();
           const dayName = SHORT_DAYS_OF_WEEK[idx];
 
-          // Compute metrics for this day pill
-          const dayMetrics = calculateDailyMetrics(dateStr, plannedItems, dailyLogs);
+          // Compute metrics for this specific day pill using its scheduled activities
+          const plannedForDate = scheduledForWeek[dateStr] || [];
+          const dayMetrics = calculateDailyMetrics(dateStr, plannedForDate, dailyLogs);
           const hasCompletion = dayMetrics.completionPercentage !== null;
           const percentage = dayMetrics.completionPercentage;
 

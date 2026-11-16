@@ -120,3 +120,4 @@ export const MiniMonthPicker: React.FC<MiniMonthPickerProps> = ({
     </div>
   );
 };
+

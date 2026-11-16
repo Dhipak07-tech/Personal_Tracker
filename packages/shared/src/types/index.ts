@@ -5,6 +5,10 @@ export type UnfinishedReason = (typeof UNFINISHED_REASONS)[number];
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 
+export type PlanType = 'DAILY' | 'DATE_RANGE';
+
+export type PlanFilter = 'all' | 'daily' | 'date_range' | 'upcoming' | 'past';
+
 export interface WorkItem {
   id: string;
   user_id: string;
@@ -15,6 +19,38 @@ export interface WorkItem {
   updated_at: string;
 }
 
+export interface Plan {
+  id: string;
+  user_id: string;
+  name: string | null;
+  plan_type: PlanType;
+  start_date: string; // YYYY-MM-DD
+  end_date: string;   // YYYY-MM-DD (same as start_date for DAILY)
+  created_at: string;
+  updated_at: string;
+  items?: WorkItem[];
+  item_count?: number;
+}
+
+export interface PlanItem {
+  id: string;
+  plan_id: string;
+  work_item_id: string;
+  created_at: string;
+  work_item?: WorkItem;
+}
+
+export interface ScheduledActivity {
+  id: string;
+  user_id: string;
+  plan_id: string | null;
+  work_item_id: string;
+  scheduled_date: string; // YYYY-MM-DD
+  created_at: string;
+  work_item?: WorkItem;
+}
+
+// Legacy interface preserved for backward compatibility
 export interface WeeklyPlan {
   id: string;
   user_id: string;
@@ -51,6 +87,7 @@ export interface PlannedActivityRow {
   workItem: WorkItem;
   log: DailyLog | null;
   isPlanned: boolean;
+  scheduledActivityId?: string;
 }
 
 /**

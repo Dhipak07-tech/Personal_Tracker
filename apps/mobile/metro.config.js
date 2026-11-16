@@ -15,4 +15,12 @@ config.resolver.nodeModulesPaths = [
   path.resolve(monorepoRoot, 'node_modules'),
 ];
 
+config.resolver.extraNodeModules = {
+  'react-native': path.resolve(projectRoot, 'node_modules/react-native'),
+  'react': path.resolve(projectRoot, 'node_modules/react'),
+  'expo': path.resolve(projectRoot, 'node_modules/expo'),
+  'expo-router': path.resolve(projectRoot, 'node_modules/expo-router'),
+};
+
 module.exports = config;
+

@@ -12,17 +12,22 @@ import { parseLocalDate, getPreviousDay } from '../date-utils';
 
 /**
  * Calculates daily metrics for a given date given planned work items and logs.
- * Only work items that are in plannedWorkItems count towards completion percentage.
+ * Only unique work items that are in plannedWorkItems count towards completion percentage.
+ * Deduplicates activities if the same activity is associated with multiple plans on the same date.
  */
 export function calculateDailyMetrics(
   date: string,
   plannedWorkItems: WorkItem[],
   logs: DailyLog[]
 ): DailyCompletionMetrics {
+  // Deduplicate planned work items by id
   const plannedMap = new Map<string, WorkItem>();
   for (const item of plannedWorkItems) {
-    plannedMap.set(item.id, item);
+    if (item && item.id) {
+      plannedMap.set(item.id, item);
+    }
   }
+  const uniquePlanned = Array.from(plannedMap.values());
 
   // Map logs for the specific date
   const logMap = new Map<string, DailyLog>();
@@ -40,8 +45,8 @@ export function calculateDailyMetrics(
 
   const unfinishedItems: DailyCompletionMetrics['unfinishedItems'] = [];
 
-  // Iterate strictly over planned items
-  for (const item of plannedWorkItems) {
+  // Iterate strictly over deduplicated planned items
+  for (const item of uniquePlanned) {
     const log = logMap.get(item.id);
     const duration = log && log.duration_minutes >= 0 ? log.duration_minutes : 0;
     totalDurationMinutes += duration;
@@ -83,7 +88,7 @@ export function calculateDailyMetrics(
     }
   }
 
-  const totalPlanned = plannedWorkItems.length;
+  const totalPlanned = uniquePlanned.length;
   const hasPlanned = totalPlanned > 0;
   
   // Rule: Completion Percentage = (Completed Planned Activities / Total Planned Activities) * 100
@@ -198,13 +203,20 @@ export function calculatePreviousDayComparison(
   };
 }
 
+export type PlannedItemsInput =
+  | WorkItem[]
+  | Record<string, WorkItem[]>
+  | Map<string, WorkItem[]>
+  | ((date: string) => WorkItem[]);
+
 /**
  * Calculates weekly performance metrics across the 7 days of the week.
+ * Supports date-based scheduled activities per day or fallback array.
  */
 export function calculateWeeklyPerformance(
   weekStart: string,
   weekDays: string[],
-  plannedWorkItems: WorkItem[],
+  plannedWorkItemsInput: PlannedItemsInput,
   logs: DailyLog[]
 ): WeeklyPerformanceMetrics {
   const days: DaySummaryItem[] = [];
@@ -215,10 +227,27 @@ export function calculateWeeklyPerformance(
   let totalRecordedMinutes = 0;
   const unfinishedSummary: WeeklyPerformanceMetrics['unfinishedSummary'] = [];
 
+  const resolvePlannedForDate = (dateStr: string): WorkItem[] => {
+    if (typeof plannedWorkItemsInput === 'function') {
+      return plannedWorkItemsInput(dateStr) || [];
+    }
+    if (plannedWorkItemsInput instanceof Map) {
+      return plannedWorkItemsInput.get(dateStr) || [];
+    }
+    if (Array.isArray(plannedWorkItemsInput)) {
+      return plannedWorkItemsInput;
+    }
+    if (typeof plannedWorkItemsInput === 'object' && plannedWorkItemsInput !== null) {
+      return (plannedWorkItemsInput as Record<string, WorkItem[]>)[dateStr] || [];
+    }
+    return [];
+  };
+
   for (const dateStr of weekDays) {
     const d = parseLocalDate(dateStr);
     const dayOfWeek = SHORT_DAYS_OF_WEEK[d.getDay() === 0 ? 6 : d.getDay() - 1];
-    const metrics = calculateDailyMetrics(dateStr, plannedWorkItems, logs);
+    const plannedForDay = resolvePlannedForDate(dateStr);
+    const metrics = calculateDailyMetrics(dateStr, plannedForDay, logs);
 
     days.push({
       date: dateStr,

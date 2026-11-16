@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect, useMemo, useCall
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   WorkItem,
+  Plan,
+  PlanFilter,
   DailyLog,
   DailyCompletionMetrics,
   PreviousDayComparison,
@@ -13,7 +15,8 @@ import {
   getMondayOfWeek,
   getWeekDays,
   getPreviousDay,
-  offsetWeek
+  offsetWeek,
+  getDateRange
 } from '@daymark/shared';
 import { getSupabaseClient, SupabaseDaymarkService, IDaymarkService } from '@daymark/database';
 import { useMobileAuth } from './MobileAuthContext';
@@ -22,21 +25,92 @@ import { useMobileAuth } from './MobileAuthContext';
  * Mobile-optimized local service using React Native AsyncStorage
  */
 class MobileAsyncDaymarkService implements IDaymarkService {
-  private storageKey = 'daymark_mobile_async_db_v1';
+  private storageKey = 'daymark_mobile_async_db_v2';
+  private legacyKey = 'daymark_mobile_async_db_v1';
 
   private async load(): Promise<{
     workItems: WorkItem[];
-    weeklyPlans: any[];
-    weeklyPlanItems: any[];
+    plans: Plan[];
+    planItems: any[];
+    scheduledActivities: any[];
     dailyLogs: DailyLog[];
   }> {
     try {
       const raw = await AsyncStorage.getItem(this.storageKey);
       if (raw) return JSON.parse(raw);
+
+      // Check legacy data
+      const legacyRaw = await AsyncStorage.getItem(this.legacyKey);
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw);
+        const migrated = this.migrateLegacy(legacy);
+        await this.save(migrated);
+        return migrated;
+      }
     } catch (e) {
       console.error('AsyncStorage load failed', e);
     }
-    return { workItems: [], weeklyPlans: [], weeklyPlanItems: [], dailyLogs: [] };
+    return {
+      workItems: [],
+      plans: [],
+      planItems: [],
+      scheduledActivities: [],
+      dailyLogs: []
+    };
+  }
+
+  private migrateLegacy(legacy: any) {
+    const workItems: WorkItem[] = legacy.workItems || [];
+    const dailyLogs: DailyLog[] = legacy.dailyLogs || [];
+    const plans: Plan[] = [];
+    const planItems: any[] = [];
+    const scheduledActivities: any[] = [];
+    const now = new Date().toISOString();
+
+    if (Array.isArray(legacy.weeklyPlans)) {
+      for (const wp of legacy.weeklyPlans) {
+        const planId = 'mplan_' + Math.random().toString(36).substring(2, 9);
+        const start = wp.week_start;
+        const dates = getDateRange(start, offsetWeek(start, 1)).slice(0, 7);
+
+        const newPlan: Plan = {
+          id: planId,
+          user_id: wp.user_id,
+          name: `Weekly Plan (${start})`,
+          plan_type: 'DATE_RANGE',
+          start_date: start,
+          end_date: dates[dates.length - 1] || start,
+          created_at: wp.created_at || now,
+          updated_at: wp.updated_at || now
+        };
+        plans.push(newPlan);
+
+        const wpItems = (legacy.weeklyPlanItems || []).filter(
+          (pi: any) => pi.weekly_plan_id === wp.id
+        );
+
+        for (const wpi of wpItems) {
+          planItems.push({
+            id: 'mpi_' + Math.random().toString(36).substring(2, 9),
+            plan_id: planId,
+            work_item_id: wpi.work_item_id,
+            created_at: now
+          });
+
+          for (const d of dates) {
+            scheduledActivities.push({
+              id: 'msa_' + Math.random().toString(36).substring(2, 9),
+              user_id: wp.user_id,
+              plan_id: planId,
+              work_item_id: wpi.work_item_id,
+              scheduled_date: d,
+              created_at: now
+            });
+          }
+        }
+      }
+    }
+    return { workItems, plans, planItems, scheduledActivities, dailyLogs };
   }
 
   private async save(data: any): Promise<void> {
@@ -83,53 +157,218 @@ class MobileAsyncDaymarkService implements IDaymarkService {
     return updated;
   }
 
-  async getWeeklyPlan(userId: string, weekStart: string): Promise<{ plan: any; items: WorkItem[] }> {
+  async getPlans(userId: string, filter: PlanFilter = 'all'): Promise<Plan[]> {
     const data = await this.load();
-    let plan = data.weeklyPlans.find((p) => p.user_id === userId && p.week_start === weekStart);
-    if (!plan) {
-      plan = {
-        id: 'mwp_' + Math.random().toString(36).substring(2, 9),
-        user_id: userId,
-        week_start: weekStart,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      };
-      data.weeklyPlans.push(plan);
-      await this.save(data);
-    }
+    const today = getTodayDateString();
+    let plans = data.plans.filter((p) => p.user_id === userId);
 
-    const planItems = data.weeklyPlanItems.filter((pi) => pi.weekly_plan_id === plan.id);
-    const itemIds = new Set(planItems.map((pi) => pi.work_item_id));
-    const items = data.workItems.filter((w) => itemIds.has(w.id) && !w.is_archived);
-    return { plan, items };
+    if (filter === 'daily') plans = plans.filter((p) => p.plan_type === 'DAILY');
+    else if (filter === 'date_range') plans = plans.filter((p) => p.plan_type === 'DATE_RANGE');
+    else if (filter === 'upcoming') plans = plans.filter((p) => p.end_date >= today);
+    else if (filter === 'past') plans = plans.filter((p) => p.end_date < today);
+
+    return plans.map((p) => {
+      const pItems = data.planItems.filter((pi) => pi.plan_id === p.id);
+      const itemIds = new Set(pItems.map((pi) => pi.work_item_id));
+      const items = data.workItems.filter((w) => itemIds.has(w.id));
+      return {
+        ...p,
+        items,
+        item_count: items.length
+      };
+    }).sort((a, b) => b.start_date.localeCompare(a.start_date));
   }
 
-  async addWorkItemToWeeklyPlan(userId: string, weekStart: string, workItemId: string): Promise<void> {
+  async getPlanById(planId: string): Promise<Plan | null> {
     const data = await this.load();
-    const { plan } = await this.getWeeklyPlan(userId, weekStart);
-    const exists = data.weeklyPlanItems.some(
-      (pi) => pi.weekly_plan_id === plan.id && pi.work_item_id === workItemId
+    const plan = data.plans.find((p) => p.id === planId);
+    if (!plan) return null;
+    const pItems = data.planItems.filter((pi) => pi.plan_id === plan.id);
+    const itemIds = new Set(pItems.map((pi) => pi.work_item_id));
+    const items = data.workItems.filter((w) => itemIds.has(w.id));
+    return { ...plan, items, item_count: items.length };
+  }
+
+  async createPlan(userId: string, payload: {
+    name?: string | null;
+    plan_type: 'DAILY' | 'DATE_RANGE';
+    start_date: string;
+    end_date?: string;
+    work_item_ids: string[];
+  }): Promise<Plan> {
+    const data = await this.load();
+    const now = new Date().toISOString();
+    const effectiveEndDate = payload.plan_type === 'DAILY' ? payload.start_date : (payload.end_date || payload.start_date);
+
+    const planId = 'mplan_' + Math.random().toString(36).substring(2, 9);
+    const newPlan: Plan = {
+      id: planId,
+      user_id: userId,
+      name: payload.name || (payload.plan_type === 'DAILY' ? `Plan for ${payload.start_date}` : `Plan ${payload.start_date} to ${effectiveEndDate}`),
+      plan_type: payload.plan_type,
+      start_date: payload.start_date,
+      end_date: effectiveEndDate,
+      created_at: now,
+      updated_at: now
+    };
+    data.plans.push(newPlan);
+
+    for (const wid of payload.work_item_ids) {
+      data.planItems.push({
+        id: 'mpi_' + Math.random().toString(36).substring(2, 9),
+        plan_id: planId,
+        work_item_id: wid,
+        created_at: now
+      });
+    }
+
+    const dates = getDateRange(payload.start_date, effectiveEndDate);
+    for (const d of dates) {
+      for (const wid of payload.work_item_ids) {
+        const exists = data.scheduledActivities.some(
+          (sa) => sa.user_id === userId && sa.scheduled_date === d && sa.work_item_id === wid
+        );
+        if (!exists) {
+          data.scheduledActivities.push({
+            id: 'msa_' + Math.random().toString(36).substring(2, 9),
+            user_id: userId,
+            plan_id: planId,
+            work_item_id: wid,
+            scheduled_date: d,
+            created_at: now
+          });
+        }
+      }
+    }
+
+    await this.save(data);
+    return newPlan;
+  }
+
+  async updatePlan(planId: string, updates: {
+    name?: string | null;
+    start_date?: string;
+    end_date?: string;
+    work_item_ids?: string[];
+  }): Promise<Plan> {
+    const data = await this.load();
+    const idx = data.plans.findIndex((p) => p.id === planId);
+    if (idx === -1) throw new Error('Plan not found');
+    const existing = data.plans[idx];
+    const now = new Date().toISOString();
+
+    const start_date = updates.start_date || existing.start_date;
+    const end_date = existing.plan_type === 'DAILY' ? start_date : (updates.end_date || existing.end_date);
+
+    const updated: Plan = {
+      ...existing,
+      name: updates.name !== undefined ? updates.name : existing.name,
+      start_date,
+      end_date,
+      updated_at: now
+    };
+    data.plans[idx] = updated;
+
+    if (updates.work_item_ids) {
+      data.planItems = data.planItems.filter((pi) => pi.plan_id !== planId);
+      data.scheduledActivities = data.scheduledActivities.filter((sa) => sa.plan_id !== planId);
+
+      for (const wid of updates.work_item_ids) {
+        data.planItems.push({
+          id: 'mpi_' + Math.random().toString(36).substring(2, 9),
+          plan_id: planId,
+          work_item_id: wid,
+          created_at: now
+        });
+      }
+
+      const dates = getDateRange(start_date, end_date);
+      for (const d of dates) {
+        for (const wid of updates.work_item_ids) {
+          const exists = data.scheduledActivities.some(
+            (sa) => sa.user_id === existing.user_id && sa.scheduled_date === d && sa.work_item_id === wid
+          );
+          if (!exists) {
+            data.scheduledActivities.push({
+              id: 'msa_' + Math.random().toString(36).substring(2, 9),
+              user_id: existing.user_id,
+              plan_id: planId,
+              work_item_id: wid,
+              scheduled_date: d,
+              created_at: now
+            });
+          }
+        }
+      }
+    }
+
+    await this.save(data);
+    return updated;
+  }
+
+  async deletePlan(planId: string): Promise<void> {
+    const data = await this.load();
+    data.plans = data.plans.filter((p) => p.id !== planId);
+    data.planItems = data.planItems.filter((pi) => pi.plan_id !== planId);
+    data.scheduledActivities = data.scheduledActivities.filter((sa) => sa.plan_id !== planId);
+    await this.save(data);
+  }
+
+  async getScheduledActivitiesForDate(userId: string, date: string): Promise<WorkItem[]> {
+    const data = await this.load();
+    const scheduled = data.scheduledActivities.filter(
+      (sa) => sa.user_id === userId && sa.scheduled_date === date
+    );
+    const itemIds = Array.from(new Set(scheduled.map((sa) => sa.work_item_id)));
+    return data.workItems.filter((w) => itemIds.includes(w.id) && !w.is_archived);
+  }
+
+  async getScheduledActivitiesForWeek(userId: string, weekDays: string[]): Promise<Record<string, WorkItem[]>> {
+    const result: Record<string, WorkItem[]> = {};
+    for (const d of weekDays) {
+      result[d] = await this.getScheduledActivitiesForDate(userId, d);
+    }
+    return result;
+  }
+
+  async removeScheduledActivityFromDate(userId: string, date: string, workItemId: string): Promise<void> {
+    const data = await this.load();
+    data.scheduledActivities = data.scheduledActivities.filter(
+      (sa) => !(sa.user_id === userId && sa.scheduled_date === date && sa.work_item_id === workItemId)
+    );
+    await this.save(data);
+  }
+
+  async addScheduledActivityToDate(userId: string, date: string, workItemId: string): Promise<void> {
+    const data = await this.load();
+    const exists = data.scheduledActivities.some(
+      (sa) => sa.user_id === userId && sa.scheduled_date === date && sa.work_item_id === workItemId
     );
     if (!exists) {
-      data.weeklyPlanItems.push({
-        id: 'mwpi_' + Math.random().toString(36).substring(2, 9),
-        weekly_plan_id: plan.id,
+      data.scheduledActivities.push({
+        id: 'msa_' + Math.random().toString(36).substring(2, 9),
+        user_id: userId,
+        plan_id: null,
         work_item_id: workItemId,
+        scheduled_date: date,
         created_at: new Date().toISOString()
       });
       await this.save(data);
     }
   }
 
+  // Compatibility
+  async getWeeklyPlan(userId: string, weekStart: string): Promise<{ plan: any; items: WorkItem[] }> {
+    const items = await this.getScheduledActivitiesForDate(userId, weekStart);
+    return { plan: { id: 'compat', user_id: userId, week_start: weekStart }, items };
+  }
+
+  async addWorkItemToWeeklyPlan(userId: string, weekStart: string, workItemId: string): Promise<void> {
+    await this.addScheduledActivityToDate(userId, weekStart, workItemId);
+  }
+
   async removeWorkItemFromWeeklyPlan(userId: string, weekStart: string, workItemId: string): Promise<void> {
-    const data = await this.load();
-    const plan = data.weeklyPlans.find((p) => p.user_id === userId && p.week_start === weekStart);
-    if (plan) {
-      data.weeklyPlanItems = data.weeklyPlanItems.filter(
-        (pi) => !(pi.weekly_plan_id === plan.id && pi.work_item_id === workItemId)
-      );
-      await this.save(data);
-    }
+    await this.removeScheduledActivityFromDate(userId, weekStart, workItemId);
   }
 
   async getDailyLogsForDate(userId: string, date: string): Promise<DailyLog[]> {
@@ -192,7 +431,8 @@ class MobileAsyncDaymarkService implements IDaymarkService {
     }
   }
 
-  async seedDemoData(userId: string, weekStart: string): Promise<void> {
+  async seedDemoData(userId: string, anchorDate?: string): Promise<void> {
+    const targetDate = anchorDate || getTodayDateString();
     const names = [
       { name: 'Java Development', desc: 'Core architecture and test suite' },
       { name: 'Dance', desc: 'Choreography practice' },
@@ -202,7 +442,9 @@ class MobileAsyncDaymarkService implements IDaymarkService {
 
     const data = await this.load();
     data.workItems = data.workItems.filter((w) => w.user_id !== userId);
-    data.weeklyPlans = data.weeklyPlans.filter((p) => p.user_id !== userId);
+    data.plans = data.plans.filter((p) => p.user_id !== userId);
+    data.planItems = [];
+    data.scheduledActivities = data.scheduledActivities.filter((sa) => sa.user_id !== userId);
     data.dailyLogs = data.dailyLogs.filter((l) => l.user_id !== userId);
 
     const now = new Date().toISOString();
@@ -222,30 +464,43 @@ class MobileAsyncDaymarkService implements IDaymarkService {
       createdItems.push(item);
     }
 
-    const plan = {
-      id: 'mwp_' + Math.random().toString(36).substring(2, 9),
+    const planId = 'mplan_' + Math.random().toString(36).substring(2, 9);
+    const plan: Plan = {
+      id: planId,
       user_id: userId,
-      week_start: weekStart,
+      name: `Core Priorities (${targetDate})`,
+      plan_type: 'DAILY',
+      start_date: targetDate,
+      end_date: targetDate,
       created_at: now,
       updated_at: now
     };
-    data.weeklyPlans.push(plan);
+    data.plans.push(plan);
 
     for (const item of createdItems) {
-      data.weeklyPlanItems.push({
-        id: 'mwpi_' + Math.random().toString(36).substring(2, 9),
-        weekly_plan_id: plan.id,
+      data.planItems.push({
+        id: 'mpi_' + Math.random().toString(36).substring(2, 9),
+        plan_id: planId,
         work_item_id: item.id,
+        created_at: now
+      });
+
+      data.scheduledActivities.push({
+        id: 'msa_' + Math.random().toString(36).substring(2, 9),
+        user_id: userId,
+        plan_id: planId,
+        work_item_id: item.id,
+        scheduled_date: targetDate,
         created_at: now
       });
     }
 
     // Monday 75% log matching prompt scenario
     data.dailyLogs.push(
-      { id: 'mdl_1', user_id: userId, work_item_id: createdItems[0].id, log_date: weekStart, duration_minutes: 120, status: 'completed', reason: null, notes: null, created_at: now, updated_at: now },
-      { id: 'mdl_2', user_id: userId, work_item_id: createdItems[1].id, log_date: weekStart, duration_minutes: 0, status: 'not_completed', reason: 'Unexpected work', notes: null, created_at: now, updated_at: now },
-      { id: 'mdl_3', user_id: userId, work_item_id: createdItems[2].id, log_date: weekStart, duration_minutes: 60, status: 'completed', reason: null, notes: null, created_at: now, updated_at: now },
-      { id: 'mdl_4', user_id: userId, work_item_id: createdItems[3].id, log_date: weekStart, duration_minutes: 30, status: 'completed', reason: null, notes: null, created_at: now, updated_at: now }
+      { id: 'mdl_1', user_id: userId, work_item_id: createdItems[0].id, log_date: targetDate, duration_minutes: 120, status: 'completed', reason: null, notes: null, created_at: now, updated_at: now },
+      { id: 'mdl_2', user_id: userId, work_item_id: createdItems[1].id, log_date: targetDate, duration_minutes: 0, status: 'not_completed', reason: 'Unexpected work', notes: null, created_at: now, updated_at: now },
+      { id: 'mdl_3', user_id: userId, work_item_id: createdItems[2].id, log_date: targetDate, duration_minutes: 60, status: 'completed', reason: null, notes: null, created_at: now, updated_at: now },
+      { id: 'mdl_4', user_id: userId, work_item_id: createdItems[3].id, log_date: targetDate, duration_minutes: 30, status: 'completed', reason: null, notes: null, created_at: now, updated_at: now }
     );
 
     await this.save(data);
@@ -258,7 +513,10 @@ interface MobileDataContextType {
   selectedWeekStart: string;
   weekDays: string[];
   workItems: WorkItem[];
-  plannedItems: WorkItem[];
+  plans: Plan[];
+  planFilter: PlanFilter;
+  scheduledForSelectedDate: WorkItem[];
+  scheduledForWeek: Record<string, WorkItem[]>;
   dailyLogs: DailyLog[];
   loading: boolean;
   isSaving: boolean;
@@ -267,6 +525,7 @@ interface MobileDataContextType {
   weeklyPerformance: WeeklyPerformanceMetrics;
 
   setSelectedDate: (date: string) => void;
+  setPlanFilter: (filter: PlanFilter) => void;
   navigateToToday: () => void;
   navigateToPreviousWeek: () => void;
   navigateToNextWeek: () => void;
@@ -279,7 +538,22 @@ interface MobileDataContextType {
   ) => Promise<void>;
   createWorkItem: (name: string, description?: string | null) => Promise<WorkItem>;
   updateWorkItem: (id: string, updates: { name?: string; description?: string | null; is_archived?: boolean }) => Promise<void>;
-  toggleWeeklyPlanItem: (workItemId: string) => Promise<void>;
+  createPlan: (data: {
+    name?: string | null;
+    plan_type: 'DAILY' | 'DATE_RANGE';
+    start_date: string;
+    end_date?: string;
+    work_item_ids: string[];
+  }) => Promise<Plan>;
+  updatePlan: (planId: string, updates: {
+    name?: string | null;
+    start_date?: string;
+    end_date?: string;
+    work_item_ids?: string[];
+  }) => Promise<Plan>;
+  deletePlan: (planId: string) => Promise<void>;
+  removeActivityFromDate: (date: string, workItemId: string) => Promise<void>;
+  addActivityToDate: (date: string, workItemId: string) => Promise<void>;
   seedDemoScenario: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -296,9 +570,12 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const [selectedDate, setSelectedDateState] = useState<string>(() => getTodayDateString());
   const [selectedWeekStart, setSelectedWeekStart] = useState<string>(() => getMondayOfWeek(getTodayDateString()));
+  const [planFilter, setPlanFilter] = useState<PlanFilter>('all');
 
   const [workItems, setWorkItems] = useState<WorkItem[]>([]);
-  const [plannedItems, setPlannedItems] = useState<WorkItem[]>([]);
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [scheduledForSelectedDate, setScheduledForSelectedDate] = useState<WorkItem[]>([]);
+  const [scheduledForWeek, setScheduledForWeek] = useState<Record<string, WorkItem[]>>({});
   const [dailyLogs, setDailyLogs] = useState<DailyLog[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -337,7 +614,9 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const loadData = useCallback(async () => {
     if (!user) {
       setWorkItems([]);
-      setPlannedItems([]);
+      setPlans([]);
+      setScheduledForSelectedDate([]);
+      setScheduledForWeek({});
       setDailyLogs([]);
       setLoading(false);
       return;
@@ -348,8 +627,14 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const items = await service.getWorkItems(user.id);
       setWorkItems(items);
 
-      const { items: planItems } = await service.getWeeklyPlan(user.id, selectedWeekStart);
-      setPlannedItems(planItems);
+      const allPlans = await service.getPlans(user.id);
+      setPlans(allPlans);
+
+      const dateItems = await service.getScheduledActivitiesForDate(user.id, selectedDate);
+      setScheduledForSelectedDate(dateItems);
+
+      const weekMap = await service.getScheduledActivitiesForWeek(user.id, weekDays);
+      setScheduledForWeek(weekMap);
 
       const prevDay = getPreviousDay(selectedDate);
       const datesToFetch = Array.from(new Set([...weekDays, prevDay, selectedDate]));
@@ -357,12 +642,17 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setDailyLogs(logs);
 
       if (items.length === 0 && user.isDemo) {
-        await service.seedDemoData(user.id, selectedWeekStart);
+        await service.seedDemoData(user.id, selectedDate);
         const seeded = await service.getWorkItems(user.id);
-        const { items: seededPlan } = await service.getWeeklyPlan(user.id, selectedWeekStart);
+        const seededPlans = await service.getPlans(user.id);
+        const seededDateItems = await service.getScheduledActivitiesForDate(user.id, selectedDate);
+        const seededWeekMap = await service.getScheduledActivitiesForWeek(user.id, weekDays);
         const seededLogs = await service.getDailyLogsForWeek(user.id, datesToFetch);
+
         setWorkItems(seeded);
-        setPlannedItems(seededPlan);
+        setPlans(seededPlans);
+        setScheduledForSelectedDate(seededDateItems);
+        setScheduledForWeek(seededWeekMap);
         setDailyLogs(seededLogs);
       }
     } catch (e) {
@@ -378,18 +668,19 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // Derived metrics calculations using shared package
   const selectedDayMetrics = useMemo(() => {
-    return calculateDailyMetrics(selectedDate, plannedItems, dailyLogs);
-  }, [selectedDate, plannedItems, dailyLogs]);
+    return calculateDailyMetrics(selectedDate, scheduledForSelectedDate, dailyLogs);
+  }, [selectedDate, scheduledForSelectedDate, dailyLogs]);
 
   const previousDayComparison = useMemo(() => {
     const prevDate = getPreviousDay(selectedDate);
-    const prevMetrics = calculateDailyMetrics(prevDate, plannedItems, dailyLogs);
+    const prevItems = scheduledForWeek[prevDate] || [];
+    const prevMetrics = calculateDailyMetrics(prevDate, prevItems, dailyLogs);
     return calculatePreviousDayComparison(selectedDayMetrics, prevMetrics);
-  }, [selectedDate, plannedItems, dailyLogs, selectedDayMetrics]);
+  }, [selectedDate, scheduledForWeek, dailyLogs, selectedDayMetrics]);
 
   const weeklyPerformance = useMemo(() => {
-    return calculateWeeklyPerformance(selectedWeekStart, weekDays, plannedItems, dailyLogs);
-  }, [selectedWeekStart, weekDays, plannedItems, dailyLogs]);
+    return calculateWeeklyPerformance(selectedWeekStart, weekDays, scheduledForWeek, dailyLogs);
+  }, [selectedWeekStart, weekDays, scheduledForWeek, dailyLogs]);
 
   const logWork = async (
     workItemId: string,
@@ -428,8 +719,6 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (!user) throw new Error('Not authenticated');
     const created = await service.createWorkItem(user.id, name, description);
     setWorkItems((prev) => [...prev, created]);
-    await service.addWorkItemToWeeklyPlan(user.id, selectedWeekStart, created.id);
-    setPlannedItems((prev) => [...prev, created]);
     return created;
   };
 
@@ -437,30 +726,71 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (!user) return;
     const updated = await service.updateWorkItem(id, updates);
     setWorkItems((prev) => prev.map((w) => (w.id === id ? updated : w)));
-    if (updates.is_archived) {
-      setPlannedItems((prev) => prev.filter((w) => w.id !== id));
-    } else {
-      setPlannedItems((prev) => prev.map((w) => (w.id === id ? updated : w)));
-    }
   };
 
-  const toggleWeeklyPlanItem = async (workItemId: string) => {
+  const createPlan = async (data: {
+    name?: string | null;
+    plan_type: 'DAILY' | 'DATE_RANGE';
+    start_date: string;
+    end_date?: string;
+    work_item_ids: string[];
+  }): Promise<Plan> => {
+    if (!user) throw new Error('Not authenticated');
+    const newPlan = await service.createPlan(user.id, data);
+    await loadData();
+    return newPlan;
+  };
+
+  const updatePlan = async (
+    planId: string,
+    updates: {
+      name?: string | null;
+      start_date?: string;
+      end_date?: string;
+      work_item_ids?: string[];
+    }
+  ): Promise<Plan> => {
+    const updated = await service.updatePlan(planId, updates);
+    await loadData();
+    return updated;
+  };
+
+  const deletePlan = async (planId: string): Promise<void> => {
+    await service.deletePlan(planId);
+    await loadData();
+  };
+
+  const removeActivityFromDate = async (date: string, workItemId: string): Promise<void> => {
     if (!user) return;
-    const isPlanned = plannedItems.some((w) => w.id === workItemId);
-    if (isPlanned) {
-      await service.removeWorkItemFromWeeklyPlan(user.id, selectedWeekStart, workItemId);
-      setPlannedItems((prev) => prev.filter((w) => w.id !== workItemId));
-    } else {
-      await service.addWorkItemToWeeklyPlan(user.id, selectedWeekStart, workItemId);
-      const found = workItems.find((w) => w.id === workItemId);
-      if (found) setPlannedItems((prev) => [...prev, found]);
+    await service.removeScheduledActivityFromDate(user.id, date, workItemId);
+    if (date === selectedDate) {
+      setScheduledForSelectedDate((prev) => prev.filter((w) => w.id !== workItemId));
+    }
+    setScheduledForWeek((prev) => ({
+      ...prev,
+      [date]: (prev[date] || []).filter((w) => w.id !== workItemId)
+    }));
+  };
+
+  const addActivityToDate = async (date: string, workItemId: string): Promise<void> => {
+    if (!user) return;
+    await service.addScheduledActivityToDate(user.id, date, workItemId);
+    const item = workItems.find((w) => w.id === workItemId);
+    if (item) {
+      if (date === selectedDate) {
+        setScheduledForSelectedDate((prev) => (prev.some((w) => w.id === item.id) ? prev : [...prev, item]));
+      }
+      setScheduledForWeek((prev) => ({
+        ...prev,
+        [date]: (prev[date] || []).some((w) => w.id === item.id) ? prev[date] : [...(prev[date] || []), item]
+      }));
     }
   };
 
   const seedDemoScenario = async () => {
     if (!user) return;
     setLoading(true);
-    await service.seedDemoData(user.id, selectedWeekStart);
+    await service.seedDemoData(user.id, selectedDate);
     await loadData();
   };
 
@@ -472,7 +802,10 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         selectedWeekStart,
         weekDays,
         workItems,
-        plannedItems,
+        plans,
+        planFilter,
+        scheduledForSelectedDate,
+        scheduledForWeek,
         dailyLogs,
         loading,
         isSaving,
@@ -480,13 +813,18 @@ export const MobileDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         previousDayComparison,
         weeklyPerformance,
         setSelectedDate,
+        setPlanFilter,
         navigateToToday,
         navigateToPreviousWeek,
         navigateToNextWeek,
         logWork,
         createWorkItem,
         updateWorkItem,
-        toggleWeeklyPlanItem,
+        createPlan,
+        updatePlan,
+        deletePlan,
+        removeActivityFromDate,
+        addActivityToDate,
         seedDemoScenario,
         refresh: loadData
       }}

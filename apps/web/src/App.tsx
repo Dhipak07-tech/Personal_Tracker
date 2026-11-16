@@ -5,7 +5,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { DataProvider } from './context/DataContext';
 import { AppLayout } from './components/Layout/AppLayout';
 import { CalendarPage } from './pages/CalendarPage';
-import { WeeklyPlanPage } from './pages/WeeklyPlanPage';
+import { MyPlansPage } from './pages/MyPlansPage';
 import { PerformancePage } from './pages/PerformancePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuthPage } from './pages/AuthPage';
@@ -53,7 +53,9 @@ export const App: React.FC = () => {
             >
               {/* Calendar screen is the default landing screen after login */}
               <Route index element={<CalendarPage />} />
-              <Route path="weekly-plan" element={<WeeklyPlanPage />} />
+              <Route path="plans" element={<MyPlansPage />} />
+              {/* Backward compatibility redirect for old link */}
+              <Route path="weekly-plan" element={<Navigate to="/plans" replace />} />
               <Route path="performance" element={<PerformancePage />} />
               <Route path="settings" element={<SettingsPage />} />
             </Route>

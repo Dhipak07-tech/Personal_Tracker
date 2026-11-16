@@ -32,3 +32,4 @@ export const SHORT_DAYS_OF_WEEK = [
   'Sat',
   'Sun'
 ] as const;
+

@@ -173,3 +173,4 @@ CREATE POLICY "Users can update own daily logs"
 CREATE POLICY "Users can delete own daily logs"
   ON public.daily_logs FOR DELETE
   USING (auth.uid() = user_id);
+

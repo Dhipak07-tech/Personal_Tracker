@@ -27,10 +27,14 @@
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "react-native": "0.74.5",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.0"
+  },
+  "overrides": {
+    "react-native": "0.74.5"
   }
 }

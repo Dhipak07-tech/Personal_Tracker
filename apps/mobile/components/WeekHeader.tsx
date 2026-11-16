@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   SHORT_DAYS_OF_WEEK,
@@ -16,7 +16,7 @@ export const WeekHeader: React.FC = () => {
     selectedDate,
     selectedWeekStart,
     weekDays,
-    plannedItems,
+    scheduledForWeek,
     dailyLogs,
     setSelectedDate,
     navigateToToday,
@@ -73,7 +73,8 @@ export const WeekHeader: React.FC = () => {
           const dayNum = parseLocalDate(dateStr).getDate();
           const dayName = SHORT_DAYS_OF_WEEK[idx];
 
-          const metrics = calculateDailyMetrics(dateStr, plannedItems, dailyLogs);
+          const plannedForDate = scheduledForWeek[dateStr] || [];
+          const metrics = calculateDailyMetrics(dateStr, plannedForDate, dailyLogs);
           const hasPct = metrics.completionPercentage !== null;
           const pct = metrics.completionPercentage;
 

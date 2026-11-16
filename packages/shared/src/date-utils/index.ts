@@ -56,6 +56,49 @@ export function getWeekDays(weekMondayString: string): string[] {
 }
 
 /**
+ * Generates an inclusive array of YYYY-MM-DD dates from startDate to endDate.
+ */
+export function getDateRange(startDateStr: string, endDateStr: string): string[] {
+  const start = parseLocalDate(startDateStr);
+  const end = parseLocalDate(endDateStr);
+  
+  if (start > end) {
+    return [];
+  }
+
+  const result: string[] = [];
+  const current = new Date(start.getTime());
+
+  while (current <= end) {
+    result.push(formatLocalDate(current));
+    current.setDate(current.getDate() + 1);
+  }
+
+  return result;
+}
+
+/**
+ * Checks if date string A is strictly before date string B.
+ */
+export function isDateBefore(dateA: string, dateB: string): boolean {
+  return dateA < dateB;
+}
+
+/**
+ * Checks if date string A is strictly after date string B.
+ */
+export function isDateAfter(dateA: string, dateB: string): boolean {
+  return dateA > dateB;
+}
+
+/**
+ * Checks if targetDate is between startDate and endDate (inclusive).
+ */
+export function isDateInRange(targetDate: string, startDate: string, endDate: string): boolean {
+  return targetDate >= startDate && targetDate <= endDate;
+}
+
+/**
  * Gets previous calendar day in YYYY-MM-DD.
  */
 export function getPreviousDay(dateString: string): string {

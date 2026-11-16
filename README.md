@@ -175,3 +175,4 @@ The suite verified in `packages/shared/src/calculations/__tests__/calculations.t
 12. Missing previous day data is reported as `no_data` instead of incorrectly interpreting it as zero performance.
 13. Duration validation strictly rejects negative values and floats.
 14. Timezone safety: Monday of week and previous/next day computations operate purely on calendar dates without UTC day shifts.
+

@@ -87,3 +87,4 @@ export const DailySummaryCard: React.FC = () => {
     </div>
   );
 };
+
