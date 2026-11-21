@@ -1,40 +1,31 @@
 {
-  "name": "daymark",
-  "version": "1.0.0",
+  "name": "personal-tracker",
   "private": true,
-  "description": "Daymark — Cross-Platform Personal Work & Time Tracker",
-  "workspaces": [
-    "packages/*",
-    "apps/*"
-  ],
+  "version": "0.0.0",
+  "type": "module",
   "scripts": {
-    "dev:web": "npm --workspace=@daymark/web run dev",
-    "dev:mobile": "npm --workspace=@daymark/mobile start",
-    "build:web": "npm --workspace=@daymark/web run build",
-    "test": "npm --workspace=@daymark/shared test",
-    "typecheck": "npm run --workspaces --if-present typecheck"
-  },
-  "keywords": [
-    "productivity",
-    "work-tracker",
-    "time-tracker",
-    "calendar",
-    "supabase",
-    "expo",
-    "react"
-  ],
-  "author": "Daymark Team",
-  "license": "MIT",
-  "devDependencies": {
-    "@types/node": "^26.6.6",
-    "react-native": "0.74.5",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "test": "vitest run",
+    "preview": "vite preview"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.119.0"
+    "@supabase/supabase-js": "^2.118.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "lucide-react": "^1.61.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.3"
   },
-  "overrides": {
-    "react-native": "0.74.5"
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "oxlint": "^1.88.0",
+    "typescript": "~6.0.3",
+    "vite": "^8.3.4",
+    "vitest": "^5.0.5"
   }
 }
