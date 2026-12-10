@@ -583,7 +583,7 @@ function App() {
               className={`nav-link ${page === id ? 'active' : ''}`}
               onClick={() => setPage(id)}
             >
-              <Icon size={17} strokeWidth={1.8} />
+              <Icon size={19} strokeWidth={1.8} />
               {label}
               {page === id && <span className="nav-active-dot" />}
             </button>
@@ -598,7 +598,7 @@ function App() {
               navigate('/download')
             }}
           >
-            <Download size={14} /> Android APK
+            <Download size={16} /> Android APK
           </a>
         </div>
         <div className="sidebar-bottom">
@@ -614,7 +614,7 @@ function App() {
             aria-label="Sign out"
             onClick={() => setConfirmSignOut(true)}
           >
-            <LogOut size={16} />
+            <LogOut size={18} />
           </button>
         </div>
       </aside>
@@ -957,11 +957,11 @@ function App() {
                           >
                             <div className="work-icon">
                               {status === 'completed' ? (
-                                <CheckCircle2 size={19} />
+                                <CheckCircle2 size={21} />
                               ) : status === 'in_progress' ? (
-                                <Clock3 size={19} />
+                                <Clock3 size={21} />
                               ) : (
-                                <Circle size={19} />
+                                <Circle size={21} />
                               )}
                             </div>
                             <div className="work-main">
@@ -1501,7 +1501,7 @@ function PlanPage({
       </div>
 
       <div className="plan-week-label">
-        <CalendarDays size={17} /> Week of{' '}
+        <CalendarDays size={19} /> Week of{' '}
         {new Intl.DateTimeFormat('en', {
           month: 'long',
           day: 'numeric',
@@ -1605,7 +1605,7 @@ function PlanPage({
                     disabled={busy}
                   />
                   <span>
-                    <Check size={13} />
+                    <Check size={14} />
                   </span>
                 </label>
                 <div className="plan-item-copy">
@@ -2058,7 +2058,7 @@ function SettingsPage({
                 className={theme === value ? 'selected' : ''}
                 onClick={() => setTheme(value)}
               >
-                <Icon size={15} />
+                <Icon size={16} />
                 {label}
               </button>
             ))}

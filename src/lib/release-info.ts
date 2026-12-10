@@ -1,10 +1,10 @@
 export const APK_RELEASE = {
-  versionName: '1.0.0',
-  versionCode: 1,
+  versionName: '1.1.0',
+  versionCode: 2,
   releaseDate: '2026-12-10',
   minAndroid: 'Android 8.0 (API 26)+',
   packageId: 'com.dhipak.daymark',
-  downloadPath: '/downloads/daymark-v1.0.0.apk',
-  fileSizeLabel: '931 KB (953,830 bytes)',
-  sha256: 'c719a232b1369c3274357790d24d0e014579bf908772ecc1e00dab9923ad705f',
+  downloadPath: '/downloads/daymark-v1.1.0.apk',
+  fileSizeLabel: '932 KB (954,174 bytes)',
+  sha256: '67c306a61247d9989da2d2784f53b34ada29747f539bdc07fe659a14a63c474f',
 } as const

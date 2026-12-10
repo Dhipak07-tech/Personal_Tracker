@@ -296,7 +296,7 @@ describe('Daymark end-to-end integration flows', () => {
     await user.click(screen.getByRole('link', { name: /get the android app/i }))
     await screen.findByText('Daymark for Android & Web')
     const apkLink = screen.getByRole('link', { name: /download android apk/i })
-    expect(apkLink).toHaveAttribute('href', '/downloads/daymark-v1.0.0.apk')
+    expect(apkLink).toHaveAttribute('href', '/downloads/daymark-v1.1.0.apk')
   })
 
   it('handles activity creation, validation, saveDay name hydration, archiving, and user isolation', async () => {
