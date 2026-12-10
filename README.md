@@ -27,7 +27,8 @@ Personal_Tracker/
 │   └── types/daymark.ts            # Shared TypeScript domain models
 ├── supabase/migrations/
 │   ├── 202610230001_initial_schema.sql
-│   └── 202612100001_hardening_and_daily_overrides.sql
+│   ├── 202612100001_hardening_and_daily_overrides.sql
+│   └── 202612100002_revoke_anon_and_index_fk.sql
 ├── android/                        # Capacitor Android Gradle project (appId: com.dhipak.daymark)
 ├── public/downloads/               # Hosted release APK served at /downloads/daymark-v1.0.0.apk
 ├── capacitor.config.ts
