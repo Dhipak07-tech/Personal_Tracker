@@ -1,39 +1,73 @@
 # Daymark — Personal Work Tracker
 
-Daymark is a private, single-user weekly planner and daily time log built with React, TypeScript, Vite, Tailwind CSS, Supabase, and Vercel.
+Daymark is a private, single-user weekly planner, daily time log, and performance reflection app built with React 19, TypeScript, Vite, Tailwind CSS 4, Supabase, Vercel, and Capacitor Android.
 
-## Start locally
+Both the **Web application** and the **Android APK** share the same React codebase, Supabase backend, authentication, and PostgreSQL Row Level Security (RLS) policies.
 
-1. Install Node.js 20.19+ (or 22.12+) and npm.
-2. Copy `.env.example` to `.env.local` and fill in your Supabase project URL and publishable (formerly anon) key.
-3. In Supabase, run `supabase/migrations/202610230001_initial_schema.sql` in the SQL Editor, or install the Supabase CLI and run `supabase db push` after linking your project.
-4. In Supabase Authentication settings, enable email/password sign-in. For a private instance, turn off public sign-ups after creating your account.
-5. Run `npm install`, then `npm run dev`.
+---
 
-The client uses only the publishable key. Row Level Security binds every record to the signed-in Supabase user. Never use a service-role key in a browser environment.
+## Architecture
 
-## Build and deploy
+```text
+Personal_Tracker/
+├── src/
+│   ├── App.tsx                     # Main app shell, path routing (/ & /download), views
+│   ├── App.css / index.css         # Responsive styles, light/dark themes, safe-area support
+│   ├── components/
+│   │   ├── ConfirmDialog.tsx       # Accessible confirmation modal for destructive actions
+│   │   └── ErrorBoundary.tsx       # Runtime error boundary
+│   ├── pages/
+│   │   ├── AuthScreen.tsx          # Sign in, sign up, forgot password, password recovery
+│   │   └── DownloadPage.tsx        # Dedicated /download route for Android APK & Web links
+│   ├── lib/
+│   │   ├── calculations.ts         # Day summaries, validation, override resolution, averages
+│   │   ├── date-utils.ts           # Local YYYY-MM-DD keys, Monday weeks, duration helpers
+│   │   ├── release-info.ts         # Published Android release metadata
+│   │   └── supabase.ts             # Supabase client & network error formatting
+│   └── types/daymark.ts            # Shared TypeScript domain models
+├── supabase/migrations/
+│   ├── 202610230001_initial_schema.sql
+│   └── 202612100001_hardening_and_daily_overrides.sql
+├── android/                        # Capacitor Android Gradle project (appId: com.dhipak.daymark)
+├── public/downloads/               # Hosted release APK served at /downloads/daymark-v1.0.0.apk
+├── capacitor.config.ts
+├── vercel.json
+└── package.json
+```
 
-- `npm run build` performs a TypeScript project build and creates the Vite production bundle in `dist/`.
-- Import the repository into Vercel, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the project environment, then deploy. `vercel.json` sends app routes back to the SPA entry point.
-- Keep the Supabase database separate from Vercel hosting; this is where plans and logs persist.
+---
 
-## Data model
+## Local Development
 
-- `work_items` stores reusable activities; archive instead of deleting so historical logs remain attached.
-- `weekly_plans` and `weekly_plan_items` define the work expected every day in a Monday-start week.
-- `daily_logs` stores one status and non-negative integer minute count per activity and local calendar date.
-- RLS policies scope reads and writes to `auth.uid()`, with ownership checks across plan items and work items.
+1. **Prerequisites:** Node.js `20.19+` / `22.12+` (verified on `v24.12.0`) and npm.
+2. **Install dependencies:**
+   ```bash
+   npm ci
+   ```
+3. **Configure environment variables:**
+   Copy `.env.example` to `.env.local` and set your Supabase credentials (see [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md)).
+4. **Set up Supabase:**
+   Follow [SUPABASE_SETUP.md](./SUPABASE_SETUP.md) to apply both migrations and configure Auth URLs.
+5. **Start the dev server:**
+   ```bash
+   npm run dev
+   ```
 
-The app stores calendar days as `YYYY-MM-DD`/PostgreSQL `date`, avoiding UTC conversion around midnight. Daily completion is completed planned items divided by planned items; missing logs are not treated as zero. Weekly average and aggregate completion are shown as separate measures.
+---
 
-## Project structure
+## Verification Commands
 
-- `src/lib/date-utils.ts`: local date keys, Monday-based week helpers, duration formatting.
-- `src/lib/calculations.ts`: pure day summary and average calculations.
-- `src/lib/supabase.ts`: browser client initialized from public environment values.
-- `supabase/migrations/`: database schema, constraints, and RLS policies.
+```bash
+npm run lint    # Oxlint static analysis
+npm run test    # Vitest unit + end-to-end integration tests
+npm run build   # TypeScript project build + Vite production bundle
+```
 
-## Notes
+---
 
-Private records require a configured Supabase project and an authenticated account. A new Supabase project must apply the SQL migration before the app can read or write records. Set Vercel's SPA rewrite and environment values before publishing.
+## Guides
+
+- [SUPABASE_SETUP.md](./SUPABASE_SETUP.md) — Schema, migrations, RLS policies, and Auth configuration
+- [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md) — Required variables for local dev, Vercel, and APK builds
+- [DEPLOYMENT.md](./DEPLOYMENT.md) — Step-by-step Vercel hosting and `/download` configuration
+- [ANDROID_BUILD.md](./ANDROID_BUILD.md) — Capacitor sync, debug/release APK builds, signing keys, and updates

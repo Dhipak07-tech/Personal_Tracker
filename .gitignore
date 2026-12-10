@@ -10,7 +10,17 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+.env
+.env.*
+!.env.example
 *.local
+.vercel
+
+# Android signing secrets
+*.jks
+*.keystore
+android/keystore.properties
+android/keystore/
 
 # Editor directories and files
 .vscode/*
