@@ -14,11 +14,13 @@ Personal_Tracker/
 │   ├── App.tsx                     # Main app shell, path routing (/ & /download), views
 │   ├── App.css / index.css         # Responsive styles, light/dark themes, safe-area support
 │   ├── components/
+│   │   ├── ActivityForm.tsx        # Weekly & day-wise activity form with est. duration
 │   │   ├── ConfirmDialog.tsx       # Accessible confirmation modal for destructive actions
 │   │   └── ErrorBoundary.tsx       # Runtime error boundary
 │   ├── pages/
 │   │   ├── AuthScreen.tsx          # Sign in, sign up, forgot password, password recovery
-│   │   └── DownloadPage.tsx        # Dedicated /download route for Android APK & Web links
+│   │   ├── DownloadPage.tsx        # Dedicated /download route for Android APK & Web links
+│   │   └── PlanPage.tsx            # Weekly Plan (weekday selection) & Day-wise Plan views
 │   ├── lib/
 │   │   ├── calculations.ts         # Day summaries, validation, override resolution, averages
 │   │   ├── date-utils.ts           # Local YYYY-MM-DD keys, Monday weeks, duration helpers
@@ -28,9 +30,10 @@ Personal_Tracker/
 ├── supabase/migrations/
 │   ├── 202610230001_initial_schema.sql
 │   ├── 202612100001_hardening_and_daily_overrides.sql
-│   └── 202612100002_revoke_anon_and_index_fk.sql
+│   ├── 202612100002_revoke_anon_and_index_fk.sql
+│   └── 202612100003_v2_daily_planning_and_estimates.sql
 ├── android/                        # Capacitor Android Gradle project (appId: com.dhipak.daymark)
-├── public/downloads/               # Hosted release APK served at /downloads/daymark-v1.1.0.apk
+├── public/downloads/               # Hosted release APK served at /downloads/daymark-v2.0.0.apk
 ├── capacitor.config.ts
 ├── vercel.json
 └── package.json

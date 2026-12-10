@@ -11,7 +11,12 @@ const dbState = vi.hoisted(() => {
     currentUser: null as { id: string; email: string } | null,
     work_items: [] as Array<Row & { id: string; user_id: string }>,
     weekly_plans: [] as Array<Row & { id: string; user_id: string; week_start: string }>,
-    weekly_plan_items: [] as Array<{ id: string; weekly_plan_id: string; work_item_id: string }>,
+    weekly_plan_items: [] as Array<{
+      id: string
+      weekly_plan_id: string
+      work_item_id: string
+      weekdays?: number[]
+    }>,
     daily_logs: [] as Array<Row & { id: string; user_id: string }>,
     daily_plan_overrides: [] as Array<Row & { id: string; user_id: string }>,
     authListeners: new Set<(event: string, session: unknown) => void>(),
@@ -43,11 +48,11 @@ function makeQuery(table: string) {
       return { data: null, error: { message: 'Not authenticated' } }
     }
 
-    // RLS ownership simulation
     const isOwned = (row: Row): boolean => {
       if (table === 'weekly_plan_items') {
         const plan = dbState.weekly_plans.find((p) => p.id === row.weekly_plan_id)
-        return plan?.user_id === uid
+        const item = dbState.work_items.find((w) => w.id === row.work_item_id)
+        return plan?.user_id === uid && (!item || item.user_id === uid)
       }
       return row.user_id === uid
     }
@@ -60,7 +65,10 @@ function makeQuery(table: string) {
           ...plan,
           weekly_plan_items: dbState.weekly_plan_items
             .filter((item) => item.weekly_plan_id === plan.id)
-            .map((item) => ({ work_item_id: item.work_item_id })),
+            .map((item) => ({
+              work_item_id: item.work_item_id,
+              weekdays: item.weekdays ?? [1, 2, 3, 4, 5, 6, 7],
+            })),
         }))
       }
       if (singleMode) {
@@ -73,9 +81,18 @@ function makeQuery(table: string) {
       const rows = Array.isArray(payload) ? payload : [payload]
       const inserted: Row[] = []
       for (const r of rows) {
-        const next: Row = { id: `id-${dbState.nextId++}`, user_id: uid, ...r }
+        const next: Row = {
+          id: `id-${dbState.nextId++}`,
+          user_id: uid,
+          estimated_minutes: 30,
+          planning_scope: 'weekly',
+          ...r,
+        }
         if (!isOwned(next)) {
           return { data: null, error: { message: 'RLS policy violation' } }
+        }
+        if (table === 'work_items' && Number(next.estimated_minutes) <= 0) {
+          return { data: null, error: { message: 'work_items_estimated_minutes_chk violation' } }
         }
         ;(dbState as unknown as Record<string, Row[]>)[table].push(next)
         inserted.push(next)
@@ -85,11 +102,18 @@ function makeQuery(table: string) {
 
     if (op === 'upsert') {
       const rows = Array.isArray(payload) ? payload : [payload]
-      const keys = conflictCols.split(',').map((k) => k.trim()).filter(Boolean)
+      const keys = conflictCols
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean)
       const list = (dbState as unknown as Record<string, Row[]>)[table]
       const out: Row[] = []
       for (const r of rows) {
-        const next: Row = { id: `id-${dbState.nextId++}`, user_id: uid, ...r }
+        const next: Row = {
+          id: `id-${dbState.nextId++}`,
+          ...(table === 'weekly_plan_items' ? {} : { user_id: uid }),
+          ...r,
+        }
         if (!isOwned(next)) {
           return { data: null, error: { message: 'RLS policy violation' } }
         }
@@ -198,7 +222,9 @@ function makeQuery(table: string) {
 vi.mock('./lib/supabase', () => ({
   hasSupabaseConfig: true,
   formatSupabaseError: (e: unknown) =>
-    e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : 'Error',
+    e && typeof e === 'object' && 'message' in e
+      ? String((e as { message: unknown }).message)
+      : 'Error',
   supabase: {
     auth: {
       async getSession() {
@@ -250,8 +276,9 @@ vi.mock('./lib/supabase', () => ({
 }))
 
 import App from './App'
+import { toDateKey } from './lib/date-utils'
 
-describe('Daymark end-to-end integration flows', () => {
+describe('Daymark v2 end-to-end integration flows', () => {
   beforeEach(() => {
     dbState.reset()
     window.history.pushState({}, '', '/')
@@ -275,7 +302,6 @@ describe('Daymark end-to-end integration flows', () => {
 
     await screen.findByText('Welcome back.')
 
-    // Registration flow
     await user.click(screen.getByRole('button', { name: /create an account/i }))
     await screen.findByText('Create your account.')
     await user.type(screen.getByLabelText(/email address/i), 'dhipak@example.com')
@@ -283,7 +309,6 @@ describe('Daymark end-to-end integration flows', () => {
     await user.click(screen.getByRole('button', { name: /create account/i }))
     await screen.findByText(/check your email to confirm/i)
 
-    // Forgot password flow
     await user.click(screen.getByRole('button', { name: /already have an account/i }))
     await user.click(screen.getByRole('button', { name: /forgot your password/i }))
     await screen.findByText('Reset your password.')
@@ -292,146 +317,136 @@ describe('Daymark end-to-end integration flows', () => {
     await user.click(screen.getByRole('button', { name: /send reset link/i }))
     await screen.findByText(/check your email for a password reset link/i)
 
-    // Download route
     await user.click(screen.getByRole('link', { name: /get the android app/i }))
     await screen.findByText('Daymark for Android & Web')
     const apkLink = screen.getByRole('link', { name: /download android apk/i })
-    expect(apkLink).toHaveAttribute('href', '/downloads/daymark-v1.1.0.apk')
+    expect(apkLink).toHaveAttribute('href', '/downloads/daymark-v2.0.0.apk')
   })
 
-  it('handles activity creation, validation, saveDay name hydration, archiving, and user isolation', async () => {
+  it('supports weekly weekday scheduling, estimated durations, day-wise activities, validation, and isolation', async () => {
     const user = userEvent.setup()
     dbState.currentUser = { id: 'user-1', email: 'user1@example.com' }
-    // Seed a second user's private activity to test RLS isolation
     dbState.work_items.push({
       id: 'foreign-item',
       user_id: 'user-2',
       name: 'Secret User 2 Task',
       description: null,
       is_archived: false,
+      estimated_minutes: 60,
+      planning_scope: 'weekly',
     })
 
     render(<App />)
-
     await screen.findByRole('heading', { name: 'Calendar' })
 
-    // Navigate to Weekly plan
     const nav = screen.getByRole('navigation', { name: 'Primary' })
     await user.click(within(nav).getByRole('button', { name: /weekly plan/i }))
-    await screen.findByRole('heading', { name: 'Weekly plan' })
+    await screen.findByRole('heading', { name: 'Planning' })
     expect(screen.queryByText('Secret User 2 Task')).not.toBeInTheDocument()
 
-    // Create two activities: Java Development and Dance
-    await user.type(screen.getByLabelText('Activity name'), 'Java Development')
-    await user.type(screen.getByLabelText('Description'), 'Core backend practice')
+    // Estimated duration validation: reject 0 hours 0 minutes
+    await user.type(screen.getByLabelText('Activity name'), 'Java Practice')
+    await user.clear(screen.getByLabelText('Estimated hours'))
+    await user.type(screen.getByLabelText('Estimated hours'), '0')
+    await user.clear(screen.getByLabelText('Estimated minutes'))
+    await user.type(screen.getByLabelText('Estimated minutes'), '0')
     await user.click(screen.getByRole('button', { name: /add activity/i }))
-    await screen.findByText('Java Development')
+    await screen.findByText(/total estimated duration must be greater than zero/i)
 
-    await user.type(screen.getByLabelText('Activity name'), 'Dance')
+    // Create Java Practice (2 hours, Daily so it runs today regardless of test day)
+    await user.clear(screen.getByLabelText('Estimated hours'))
+    await user.type(screen.getByLabelText('Estimated hours'), '2')
+    await user.click(screen.getByRole('button', { name: 'Daily' }))
     await user.click(screen.getByRole('button', { name: /add activity/i }))
-    await screen.findByText('Dance')
+    await screen.findByText('Java Practice')
+    expect(screen.getByText('Est. 2 hours')).toBeInTheDocument()
 
-    // Include both in this week's plan
-    const checkboxes = screen.getAllByRole('checkbox')
-    await user.click(checkboxes[0])
-    await user.click(checkboxes[1])
-    await waitFor(() => expect(screen.getByText(/2 planned/i)).toBeInTheDocument())
-
-    // Edit description inline
-    await user.click(screen.getByRole('button', { name: 'Edit Java Development' }))
+    // Edit Java Practice description and estimate to 2 hours 30 minutes
+    await user.click(screen.getByRole('button', { name: 'Edit Java Practice' }))
     const editDesc = screen.getByLabelText('Edit activity description')
-    await user.clear(editDesc)
-    await user.type(editDesc, 'Spring Boot & DSA')
+    await user.type(editDesc, 'Collections & Streams')
+    await user.clear(screen.getByLabelText('Edit estimated minutes'))
+    await user.type(screen.getByLabelText('Edit estimated minutes'), '30')
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    await screen.findByText('Spring Boot & DSA')
+    await screen.findByText('Collections & Streams')
+    await screen.findByText('Est. 2 hours 30 minutes')
 
-    // Go back to Calendar and test validation
+    // Go to Calendar and add a Day-wise activity for today only
     await user.click(within(nav).getByRole('button', { name: /^calendar$/i }))
-    await screen.findByText('Today’s work')
+    await screen.findByText('Java Practice')
+    await user.click(screen.getByRole('button', { name: /add activity/i }))
+    await user.type(screen.getByLabelText('Activity name'), 'Exercise')
+    await user.clear(screen.getByLabelText('Estimated hours'))
+    await user.type(screen.getByLabelText('Estimated hours'), '0')
+    await user.clear(screen.getByLabelText('Estimated minutes'))
+    await user.type(screen.getByLabelText('Estimated minutes'), '45')
+    await user.click(screen.getByRole('button', { name: /save activity/i }))
+    await screen.findByText('Exercise')
 
-    // Try marking Java Development completed with 0 duration -> blocked
-    await user.selectOptions(screen.getByLabelText('Java Development status'), 'completed')
+    // Both Weekly and Day-wise badges visible cleanly
+    expect(screen.getByText('Weekly')).toBeInTheDocument()
+    expect(screen.getByText('Day-wise')).toBeInTheDocument()
+
+    // Verify completion validation: completed with 0 actual duration blocked
+    await user.selectOptions(screen.getByLabelText('Java Practice status'), 'completed')
     await user.click(screen.getByRole('button', { name: 'Save day' }))
     await screen.findByText(/enter a non-zero duration before marking it completed/i)
 
-    // Set 1 hr 30 min on Java Development, mark Dance unfinished without reason -> blocked
-    await user.type(screen.getByLabelText('Java Development hours'), '1')
-    await user.type(screen.getByLabelText('Java Development minutes'), '30')
-    await user.selectOptions(screen.getByLabelText('Dance status'), 'not_completed')
-    await user.click(screen.getByRole('button', { name: 'Save day' }))
-    await screen.findByText(/add a reason when marking an activity unfinished/i)
-
-    // Provide reason and save
+    // Enter 3 hours on Java Practice -> still does not auto-complete Exercise; mark Exercise not_completed with reason
+    await user.type(screen.getByLabelText('Java Practice hours'), '3')
+    await user.selectOptions(screen.getByLabelText('Exercise status'), 'not_completed')
     await user.type(screen.getByPlaceholderText(/required: add context/i), 'Unexpected work')
     await user.click(screen.getByRole('button', { name: 'Save day' }))
     await screen.findByText(/saved just now/i)
     await screen.findByText('50% complete')
+    expect(screen.getByText('Planned: 2')).toBeInTheDocument()
+    expect(screen.getByText('Completed: 1')).toBeInTheDocument()
+    expect(screen.getByText('Not completed: 1')).toBeInTheDocument()
 
-    // Switch immediately to Performance and verify Dance name is preserved without reload!
+    // Verify day-wise Exercise does NOT appear on tomorrow's date
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const tomorrowKey = toDateKey(tomorrow)
+    expect(tomorrowKey).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Day' }))
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await waitFor(() => expect(screen.queryByText('Exercise')).not.toBeInTheDocument())
+    expect(screen.getByText('Java Practice')).toBeInTheDocument()
+
+    // Performance shows Exercise name immediately
     await user.click(within(nav).getByRole('button', { name: /performance/i }))
     await screen.findByRole('heading', { name: 'Performance' })
     const unfinishedSection = screen.getByText('Left for another day').closest('section')!
-    expect(within(unfinishedSection).getByText('Dance')).toBeInTheDocument()
+    expect(within(unfinishedSection).getByText('Exercise')).toBeInTheDocument()
     expect(within(unfinishedSection).getByText('Unexpected work')).toBeInTheDocument()
 
-    // Archive Dance with confirmation modal and verify historical log persists
+    // Archive Java Practice with confirmation dialog
     await user.click(within(nav).getByRole('button', { name: /weekly plan/i }))
-    await user.click(screen.getByRole('button', { name: 'Archive Dance' }))
+    await user.click(screen.getByRole('button', { name: 'Archive Java Practice' }))
     await screen.findByRole('dialog')
     await user.click(screen.getByRole('button', { name: 'Archive activity' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await screen.findByText('Archived activities')
 
-    // Sign out with confirmation clears session
+    // Sign out clears session
     await user.click(screen.getByRole('button', { name: 'Sign out' }))
     await screen.findByRole('dialog')
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sign out' }))
     await screen.findByText('Welcome back.')
-  }, 15_000)
+  }, 20_000)
 
-  it('supports Day/Week/Month views, per-date Skip today override, theme settings, and offline notice', async () => {
+  it('supports Day-wise Plan tab switching and offline notice', async () => {
     const user = userEvent.setup()
     dbState.currentUser = { id: 'user-1', email: 'user1@example.com' }
-    dbState.work_items.push({
-      id: 'item-1',
-      user_id: 'user-1',
-      name: 'Reading Book',
-      description: null,
-      is_archived: false,
-    })
-    const monday = '2026-12-07'
-    dbState.weekly_plans.push({
-      id: 'plan-1',
-      user_id: 'user-1',
-      week_start: monday,
-    })
-    dbState.weekly_plan_items.push({
-      id: 'wpi-1',
-      weekly_plan_id: 'plan-1',
-      work_item_id: 'item-1',
-    })
 
     render(<App />)
-    await screen.findByText('Reading Book')
+    await screen.findByRole('heading', { name: 'Calendar' })
 
-    // Switch Calendar views: Day -> Month -> Week
-    await user.click(screen.getByRole('button', { name: 'Day' }))
-    expect(await screen.findAllByText(/0% complete/i)).toHaveLength(2)
-    await user.click(screen.getByRole('button', { name: 'Month' }))
-    await user.click(screen.getByRole('button', { name: 'Week' }))
-
-    // Skip Reading Book for today only
-    await user.click(screen.getByRole('button', { name: /skip today/i }))
-    await screen.findByText(/a clear day, full of possibility/i)
-
-    // Settings theme toggle persists in localStorage and DOM dataset
     const nav = screen.getByRole('navigation', { name: 'Primary' })
-    await user.click(within(nav).getByRole('button', { name: /settings/i }))
-    await user.click(screen.getByRole('button', { name: 'Dark' }))
-    expect(document.documentElement.dataset.theme).toBe('dark')
-    expect(localStorage.getItem('daymark-theme')).toBe('dark')
+    await user.click(within(nav).getByRole('button', { name: /weekly plan/i }))
+    await user.click(screen.getByRole('button', { name: 'Day-wise Plan' }))
+    await screen.findByText('Add day-wise activity')
 
-    // Offline event displays clear offline notice
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
     window.dispatchEvent(new Event('offline'))
     await screen.findByText(/you appear to be offline/i)

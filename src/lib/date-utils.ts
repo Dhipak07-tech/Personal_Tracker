@@ -1,3 +1,15 @@
+export const ALL_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const
+
+export const WEEKDAY_OPTIONS = [
+  { iso: 1, short: 'Mon', letter: 'M', label: 'Monday' },
+  { iso: 2, short: 'Tue', letter: 'T', label: 'Tuesday' },
+  { iso: 3, short: 'Wed', letter: 'W', label: 'Wednesday' },
+  { iso: 4, short: 'Thu', letter: 'T', label: 'Thursday' },
+  { iso: 5, short: 'Fri', letter: 'F', label: 'Friday' },
+  { iso: 6, short: 'Sat', letter: 'S', label: 'Saturday' },
+  { iso: 7, short: 'Sun', letter: 'S', label: 'Sunday' },
+] as const
+
 export const toDateKey = (date: Date) => {
   const year = date.getFullYear()
   const month = String(date.getMonth() + 1).padStart(2, '0')
@@ -8,6 +20,11 @@ export const toDateKey = (date: Date) => {
 export const fromDateKey = (key: string) => {
   const [year, month, day] = key.split('-').map(Number)
   return new Date(year, month - 1, day, 12)
+}
+
+export const isoWeekdayOf = (dateOrKey: Date | string): number => {
+  const date = typeof dateOrKey === 'string' ? fromDateKey(dateOrKey) : dateOrKey
+  return ((date.getDay() + 6) % 7) + 1
 }
 
 export const mondayOf = (date: Date) => {
@@ -70,4 +87,41 @@ export const formatDuration = (minutes: number) => {
   const mins = minutes % 60
   if (!hours) return `${mins} min`
   return mins ? `${hours} hr ${mins} min` : `${hours} hr`
+}
+
+export const formatVerboseDuration = (minutes: number) => {
+  const safe = Number.isFinite(minutes) && minutes >= 0 ? Math.floor(minutes) : 0
+  const hours = Math.floor(safe / 60)
+  const mins = safe % 60
+  const hourPart = hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'}` : ''
+  const minPart = mins ? `${mins} ${mins === 1 ? 'minute' : 'minutes'}` : ''
+  if (hourPart && minPart) return `${hourPart} ${minPart}`
+  if (hourPart) return hourPart
+  return `${mins} ${mins === 1 ? 'minute' : 'minutes'}`
+}
+
+export const formatWeekdaySummary = (weekdays: number[]) => {
+  const normalized = normalizeWeekdays(weekdays)
+  if (normalized.length === 7) return 'Daily'
+  if (
+    normalized.length === 5 &&
+    normalized.every((day, idx) => day === idx + 1)
+  ) {
+    return 'Monday–Friday'
+  }
+  if (normalized.length === 2 && normalized[0] === 6 && normalized[1] === 7) {
+    return 'Weekends'
+  }
+  return normalized
+    .map((iso) => WEEKDAY_OPTIONS.find((opt) => opt.iso === iso)?.short ?? '')
+    .filter(Boolean)
+    .join(', ')
+}
+
+export const normalizeWeekdays = (weekdays: number[] | undefined | null): number[] => {
+  if (!weekdays || !weekdays.length) return [...ALL_WEEKDAYS]
+  const valid = new Set(
+    weekdays.filter((day) => Number.isInteger(day) && day >= 1 && day <= 7),
+  )
+  return valid.size ? ALL_WEEKDAYS.filter((day) => valid.has(day)) : [...ALL_WEEKDAYS]
 }

@@ -11,6 +11,7 @@ Apply the migrations in order in **Supabase Dashboard → SQL Editor** (or via `
 1. `supabase/migrations/202610230001_initial_schema.sql`
 2. `supabase/migrations/202612100001_hardening_and_daily_overrides.sql`
 3. `supabase/migrations/202612100002_revoke_anon_and_index_fk.sql`
+4. `supabase/migrations/202612100003_v2_daily_planning_and_estimates.sql`
 
 Both migrations are non-destructive and safe to run on a fresh Supabase project.
 

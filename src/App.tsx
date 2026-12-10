@@ -1,7 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Archive,
-  ArchiveRestore,
   ArrowLeft,
   ArrowRight,
   BarChart3,
@@ -14,7 +12,6 @@ import {
   Download,
   LogOut,
   Moon,
-  Pencil,
   Plus,
   RefreshCw,
   Settings,
@@ -27,12 +24,14 @@ import type { Session } from '@supabase/supabase-js'
 import {
   addDays,
   combineDuration,
-  enumerateDateRange,
   formatDuration,
+  formatVerboseDuration,
   fromDateKey,
+  isoWeekdayOf,
   mondayOf,
   monthCells,
   moveMonth,
+  normalizeWeekdays,
   splitMinutes,
   toDateKey,
   weekDates,
@@ -43,17 +42,20 @@ import {
   isValidDuration,
   percentagePointChange,
   replaceDayLog,
-  resolvePlannedIdsForDate,
+  resolvePlannedItemsForDate,
   summarizeDay,
   validateDayEntry,
   type DailyEntry,
+  type PlannedActivity,
   type WorkStatus,
 } from './lib/calculations'
 import { formatSupabaseError, hasSupabaseConfig, supabase } from './lib/supabase'
 import { APK_RELEASE } from './lib/release-info'
+import { ActivityForm, type ActivityFormPayload } from './components/ActivityForm'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { AuthScreen } from './pages/AuthScreen'
 import { DownloadPage } from './pages/DownloadPage'
+import { PlanPage } from './pages/PlanPage'
 import type { CalendarView, DayOverride, Log, Page, Plan, WorkItem } from './types/daymark'
 import './App.css'
 
@@ -110,6 +112,8 @@ function App() {
   const [signingOut, setSigningOut] = useState(false)
   const [extraActivityId, setExtraActivityId] = useState('')
   const [dayOverrideBusy, setDayOverrideBusy] = useState(false)
+  const [showQuickAdd, setShowQuickAdd] = useState(false)
+  const [quickAddBusy, setQuickAddBusy] = useState(false)
   const loadSeqRef = useRef(0)
 
   const navigate = useCallback((nextPath: string) => {
@@ -212,6 +216,25 @@ function App() {
   const monthGrid = useMemo(() => monthCells(selected), [selected])
   const plan = plans[weekStart]
 
+  const itemDefaultsMap = useMemo(
+    () =>
+      new Map(
+        items.map((item) => [
+          item.id,
+          {
+            estimated_minutes: item.estimated_minutes ?? 30,
+            planning_scope: item.planning_scope ?? 'weekly',
+          },
+        ]),
+      ),
+    [items],
+  )
+
+  const archivedIds = useMemo(
+    () => new Set(items.filter((item) => item.is_archived).map((item) => item.id)),
+    [items],
+  )
+
   const dayLogs = useMemo(
     () => logs.filter((log) => log.log_date === selectedDate),
     [logs, selectedDate],
@@ -222,13 +245,27 @@ function App() {
     [overrides, selectedDate],
   )
 
-  const plannedIds = useMemo(() => {
-    const weeklyIds = plan?.weekly_plan_items.map((item) => item.work_item_id) ?? []
-    const existingLogIds = dayLogs.map((log) => log.work_item_id)
-    return resolvePlannedIdsForDate(weeklyIds, dayOverrides, existingLogIds)
-  }, [plan, dayOverrides, dayLogs])
+  const plannedEntries = useMemo(
+    () =>
+      resolvePlannedItemsForDate(
+        (plan?.weekly_plan_items ?? []).filter((entry) => !archivedIds.has(entry.work_item_id)),
+        isoWeekdayOf(selectedDate),
+        dayOverrides.filter((entry) => !archivedIds.has(entry.work_item_id)),
+        dayLogs,
+        itemDefaultsMap,
+      ),
+    [plan, selectedDate, dayOverrides, dayLogs, itemDefaultsMap, archivedIds],
+  )
 
-  const summary = useMemo(() => summarizeDay(plannedIds, dayLogs), [plannedIds, dayLogs])
+  const plannedIds = useMemo(
+    () => plannedEntries.map((entry) => entry.work_item_id),
+    [plannedEntries],
+  )
+
+  const summary = useMemo(
+    () => summarizeDay(plannedEntries, dayLogs),
+    [plannedEntries, dayLogs],
+  )
 
   const fetchRangeData = useCallback(
     async (clearError = true) => {
@@ -268,20 +305,22 @@ function App() {
         const [itemResult, plansResult, logResult, overrideResult] = await Promise.all([
           supabase
             .from('work_items')
-            .select('id,name,description,is_archived')
+            .select('id,name,description,is_archived,estimated_minutes,planning_scope')
             .order('created_at'),
           supabase
             .from('weekly_plans')
-            .select('id,week_start,weekly_plan_items(work_item_id)')
+            .select('id,week_start,weekly_plan_items(work_item_id,weekdays)')
             .in('week_start', weekStartsToFetch),
           supabase
             .from('daily_logs')
-            .select('work_item_id,log_date,duration_minutes,status,reason,notes')
+            .select(
+              'work_item_id,log_date,duration_minutes,estimated_minutes,status,reason,notes',
+            )
             .gte('log_date', rangeStart)
             .lte('log_date', rangeEnd),
           supabase
             .from('daily_plan_overrides')
-            .select('work_item_id,plan_date,included')
+            .select('work_item_id,plan_date,included,estimated_minutes')
             .gte('plan_date', rangeStart)
             .lte('plan_date', rangeEnd),
         ])
@@ -299,7 +338,16 @@ function App() {
           return
         }
 
-        const nextItems = (itemResult.data ?? []) as WorkItem[]
+        const nextItems = ((itemResult.data ?? []) as Array<Partial<WorkItem> & { id: string; name: string }>).map(
+          (item) => ({
+            id: item.id,
+            name: item.name,
+            description: item.description ?? null,
+            is_archived: Boolean(item.is_archived),
+            estimated_minutes: item.estimated_minutes ?? 30,
+            planning_scope: item.planning_scope ?? 'weekly',
+          }),
+        )
         const nextPlansList = (plansResult.data ?? []) as Plan[]
         const withNames = attachItemNames((logResult.data ?? []) as Log[], nextItems)
         const nextOverrides = (overrideResult.data ?? []) as DayOverride[]
@@ -350,18 +398,23 @@ function App() {
     [logs, week],
   )
 
-  const getPlannedIdsForDateKey = useCallback(
-    (dateKey: string, dateLogs: Log[]) => {
+  const getPlannedEntriesForDateKey = useCallback(
+    (dateKey: string, dateLogs: Log[]): PlannedActivity[] => {
       const datePlan = plans[toDateKey(mondayOf(fromDateKey(dateKey)))]
-      const weeklyIds = datePlan?.weekly_plan_items.map((item) => item.work_item_id) ?? []
-      const dateOverrides = overrides.filter((entry) => entry.plan_date === dateKey)
-      return resolvePlannedIdsForDate(
-        weeklyIds,
+      const dateOverrides = overrides.filter(
+        (entry) => entry.plan_date === dateKey && !archivedIds.has(entry.work_item_id),
+      )
+      return resolvePlannedItemsForDate(
+        (datePlan?.weekly_plan_items ?? []).filter(
+          (entry) => !archivedIds.has(entry.work_item_id),
+        ),
+        isoWeekdayOf(dateKey),
         dateOverrides,
-        dateLogs.map((log) => log.work_item_id),
+        dateLogs,
+        itemDefaultsMap,
       )
     },
-    [plans, overrides],
+    [plans, overrides, itemDefaultsMap, archivedIds],
   )
 
   const summaries = useMemo(
@@ -369,10 +422,10 @@ function App() {
       week.map((date) => {
         const key = toDateKey(date)
         const dateLogs = weekLogs.filter((log) => log.log_date === key)
-        const ids = getPlannedIdsForDateKey(key, dateLogs)
-        return { date, key, ...summarizeDay(ids, dateLogs) }
+        const entries = getPlannedEntriesForDateKey(key, dateLogs)
+        return { date, key, ...summarizeDay(entries, dateLogs) }
       }),
-    [week, weekLogs, getPlannedIdsForDateKey],
+    [week, weekLogs, getPlannedEntriesForDateKey],
   )
 
   const monthSummaries = useMemo(() => {
@@ -380,14 +433,20 @@ function App() {
     for (const date of monthGrid) {
       const key = toDateKey(date)
       const dateLogs = logs.filter((log) => log.log_date === key)
-      const ids = getPlannedIdsForDateKey(key, dateLogs)
-      map.set(key, summarizeDay(ids, dateLogs))
+      const entries = getPlannedEntriesForDateKey(key, dateLogs)
+      map.set(key, summarizeDay(entries, dateLogs))
     }
     return map
-  }, [monthGrid, logs, getPlannedIdsForDateKey])
+  }, [monthGrid, logs, getPlannedEntriesForDateKey])
 
   const availableExtraItems = useMemo(
-    () => items.filter((item) => !item.is_archived && !plannedIds.includes(item.id)),
+    () =>
+      items.filter(
+        (item) =>
+          !item.is_archived &&
+          item.planning_scope !== 'daily' &&
+          !plannedIds.includes(item.id),
+      ),
     [items, plannedIds],
   )
 
@@ -401,6 +460,7 @@ function App() {
       const next: Log = {
         work_item_id: id,
         duration_minutes: 0,
+        estimated_minutes: item.estimated_minutes,
         status: 'not_started',
         reason: null,
         notes: null,
@@ -419,12 +479,14 @@ function App() {
     setDayOverrideBusy(true)
     setError('')
     try {
+      const itemEstimate = items.find((entry) => entry.id === workItemId)?.estimated_minutes ?? null
       const { error: overrideError } = await supabase.from('daily_plan_overrides').upsert(
         {
           user_id: session.user.id,
           work_item_id: workItemId,
           plan_date: selectedDate,
           included,
+          estimated_minutes: included ? itemEstimate : null,
         },
         { onConflict: 'user_id,plan_date,work_item_id' },
       )
@@ -436,7 +498,12 @@ function App() {
         ...current.filter(
           (entry) => !(entry.plan_date === selectedDate && entry.work_item_id === workItemId),
         ),
-        { work_item_id: workItemId, plan_date: selectedDate, included },
+        {
+          work_item_id: workItemId,
+          plan_date: selectedDate,
+          included,
+          estimated_minutes: included ? itemEstimate : null,
+        },
       ])
       if (included) {
         setExtraActivityId('')
@@ -448,18 +515,106 @@ function App() {
     }
   }
 
+  const handleQuickCreateActivity = async (
+    payload: ActivityFormPayload,
+  ): Promise<boolean> => {
+    if (!supabase || !session || quickAddBusy) return false
+    setQuickAddBusy(true)
+    setError('')
+    try {
+      const { data: createdItem, error: createError } = await supabase
+        .from('work_items')
+        .insert({
+          user_id: session.user.id,
+          name: payload.name,
+          description: payload.description,
+          estimated_minutes: payload.estimatedMinutes,
+          planning_scope: payload.planningScope,
+        })
+        .select('id')
+        .single()
+
+      if (createError) {
+        setError(formatSupabaseError(createError))
+        return false
+      }
+
+      if (payload.planningScope === 'weekly') {
+        let planId = plan?.id
+        if (!planId) {
+          const { data: newPlan, error: planErr } = await supabase
+            .from('weekly_plans')
+            .upsert(
+              { user_id: session.user.id, week_start: weekStart },
+              { onConflict: 'user_id,week_start' },
+            )
+            .select('id')
+            .single()
+          if (planErr) {
+            setError(formatSupabaseError(planErr))
+            return false
+          }
+          planId = newPlan.id
+        }
+
+        const { error: linkError } = await supabase
+          .from('weekly_plan_items')
+          .upsert(
+            {
+              weekly_plan_id: planId,
+              work_item_id: createdItem.id,
+              weekdays: normalizeWeekdays(payload.weekdays),
+            },
+            { onConflict: 'weekly_plan_id,work_item_id' },
+          )
+        if (linkError) {
+          setError(formatSupabaseError(linkError))
+          return false
+        }
+      } else {
+        const { error: overrideError } = await supabase
+          .from('daily_plan_overrides')
+          .upsert(
+            {
+              user_id: session.user.id,
+              work_item_id: createdItem.id,
+              plan_date: payload.planDate,
+              included: true,
+              estimated_minutes: payload.estimatedMinutes,
+            },
+            { onConflict: 'user_id,plan_date,work_item_id' },
+          )
+        if (overrideError) {
+          setError(formatSupabaseError(overrideError))
+          return false
+        }
+        setSelectedDate(payload.planDate)
+      }
+
+      setShowQuickAdd(false)
+      await fetchRangeData(true)
+      return true
+    } catch (err) {
+      setError(formatSupabaseError(err))
+      return false
+    } finally {
+      setQuickAddBusy(false)
+    }
+  }
+
   const saveDay = async () => {
     if (!supabase || !session || saveState === 'saving') return
     setSaveState('saving')
     setError('')
 
-    const records = plannedIds.map((id) => {
-      const current = dayLogs.find((entry) => entry.work_item_id === id)
+    const records = plannedEntries.map((plannedItem) => {
+      const current = dayLogs.find((entry) => entry.work_item_id === plannedItem.work_item_id)
       return {
         user_id: session.user.id,
-        work_item_id: id,
+        work_item_id: plannedItem.work_item_id,
         log_date: selectedDate,
         duration_minutes: current?.duration_minutes ?? 0,
+        estimated_minutes: plannedItem.estimated_minutes,
         status: current?.status ?? ('not_started' as WorkStatus),
         reason:
           current?.status === 'not_completed' ? current.reason?.trim() || '' : null,
@@ -486,7 +641,9 @@ function App() {
       const { data, error: saveError } = await supabase
         .from('daily_logs')
         .upsert(records, { onConflict: 'user_id,log_date,work_item_id' })
-        .select('work_item_id,log_date,duration_minutes,status,reason,notes')
+        .select(
+          'work_item_id,log_date,duration_minutes,estimated_minutes,status,reason,notes',
+        )
 
       if (saveError) {
         setSaveState('error')
@@ -810,7 +967,8 @@ function App() {
                       </strong>
                       <span>
                         {summary.completed} of {summary.planned} completed ·{' '}
-                        {formatDuration(summary.duration)} focused
+                        {formatVerboseDuration(summary.duration)} actual /{' '}
+                        {formatVerboseDuration(summary.estimatedDuration)} est.
                       </span>
                     </div>
                   </div>
@@ -914,17 +1072,48 @@ function App() {
                   </p>
                   <h2>Today’s work</h2>
                 </div>
-                <button
-                  type="button"
-                  className="text-action"
-                  onClick={() => setPage('plan')}
-                >
-                  Edit weekly plan <ArrowRight size={15} />
-                </button>
+                <div className="section-actions">
+                  <button
+                    type="button"
+                    className="secondary-button compact"
+                    onClick={() => setShowQuickAdd((prev) => !prev)}
+                  >
+                    <Plus size={15} /> Add Activity
+                  </button>
+                  <button
+                    type="button"
+                    className="text-action"
+                    onClick={() => setPage('plan')}
+                  >
+                    Edit weekly plan <ArrowRight size={15} />
+                  </button>
+                </div>
               </div>
 
+              {showQuickAdd && (
+                <section className="work-panel quick-add-panel">
+                  <div className="panel-title">
+                    <div>
+                      <h2>Add activity</h2>
+                      <p>
+                        Create a day-wise activity for this date or add a recurring weekly habit.
+                      </p>
+                    </div>
+                  </div>
+                  <ActivityForm
+                    key={selectedDate}
+                    defaultScope="daily"
+                    defaultDate={selectedDate}
+                    busy={quickAddBusy}
+                    submitLabel="Save activity"
+                    onCancel={() => setShowQuickAdd(false)}
+                    onSubmit={handleQuickCreateActivity}
+                  />
+                </section>
+              )}
+
               <section className="work-panel">
-                {plannedIds.length ? (
+                {plannedEntries.length ? (
                   <>
                     <div className="daily-summary">
                       <div className="summary-copy">
@@ -934,9 +1123,15 @@ function App() {
                             : `${summary.percentage}% complete`}
                         </strong>
                         <span>
-                          {summary.completed} of {summary.planned} activities completed ·{' '}
-                          {formatDuration(summary.duration)} focused
+                          Est. {formatVerboseDuration(summary.estimatedDuration)} · Actual{' '}
+                          {formatVerboseDuration(summary.duration)}
                         </span>
+                      </div>
+                      <div className="summary-breakdown">
+                        <span>Planned: {summary.planned}</span>
+                        <span>Completed: {summary.completed}</span>
+                        <span>In progress: {summary.inProgress}</span>
+                        <span>Not completed: {summary.notCompleted}</span>
                       </div>
                       <div className="progress-track">
                         <span style={{ width: `${summary.percentage ?? 0}%` }} />
@@ -944,12 +1139,14 @@ function App() {
                     </div>
 
                     <div className="work-list">
-                      {plannedIds.map((id) => {
+                      {plannedEntries.map((plannedItem) => {
+                        const id = plannedItem.work_item_id
                         const item = items.find((entry) => entry.id === id)
                         if (!item) return null
                         const log = dayLogs.find((entry) => entry.work_item_id === id)
                         const status = log?.status ?? 'not_started'
-                        const { hours, minutes } = splitMinutes(log?.duration_minutes ?? 0)
+                        const actualMinutes = log?.duration_minutes ?? 0
+                        const { hours, minutes } = splitMinutes(actualMinutes)
                         return (
                           <article
                             key={id}
@@ -967,20 +1164,37 @@ function App() {
                             <div className="work-main">
                               <div className="work-title-line">
                                 <strong>{item.name}</strong>
+                                <span className={`source-badge ${plannedItem.source}`}>
+                                  {plannedItem.source === 'weekly' ? 'Weekly' : 'Day-wise'}
+                                </span>
                                 {item.description && <span>{item.description}</span>}
                                 <button
                                   type="button"
                                   className="quiet-action remove-date-btn"
                                   disabled={dayOverrideBusy}
-                                  title="Exclude from this date only"
+                                  title="Remove from this date only"
                                   onClick={() => void toggleDateOverride(id, false)}
                                 >
-                                  Skip today
+                                  {plannedItem.source === 'weekly' ? 'Skip today' : 'Remove'}
                                 </button>
                               </div>
+
+                              <div className="duration-comparison-bar">
+                                <span>
+                                  Estimated:{' '}
+                                  <strong>
+                                    {formatVerboseDuration(plannedItem.estimated_minutes)}
+                                  </strong>
+                                </span>
+                                <span>
+                                  Actual:{' '}
+                                  <strong>{formatVerboseDuration(actualMinutes)}</strong>
+                                </span>
+                              </div>
+
                               <div className="work-edit-grid">
                                 <div className="field-label">
-                                  TIME SPENT
+                                  ACTUAL TIME SPENT
                                   <div className="duration-inputs">
                                     <span className="minutes-input">
                                       <input
@@ -993,10 +1207,16 @@ function App() {
                                         onChange={(event) => {
                                           const nextHours = Math.max(
                                             0,
-                                            Math.min(24, Math.floor(Number(event.target.value) || 0)),
+                                            Math.min(
+                                              24,
+                                              Math.floor(Number(event.target.value) || 0),
+                                            ),
                                           )
                                           updateLog(id, {
-                                            duration_minutes: combineDuration(nextHours, minutes),
+                                            duration_minutes: combineDuration(
+                                              nextHours,
+                                              minutes,
+                                            ),
                                           })
                                         }}
                                       />
@@ -1094,10 +1314,10 @@ function App() {
                             value={extraActivityId}
                             onChange={(event) => setExtraActivityId(event.target.value)}
                           >
-                            <option value="">Include another activity for this date…</option>
+                            <option value="">Include an existing weekly activity for today…</option>
                             {availableExtraItems.map((item) => (
                               <option key={item.id} value={item.id}>
-                                {item.name}
+                                {item.name} ({formatVerboseDuration(item.estimated_minutes)})
                               </option>
                             ))}
                           </select>
@@ -1111,7 +1331,7 @@ function App() {
                             extraActivityId && void toggleDateOverride(extraActivityId, true)
                           }
                         >
-                          <Plus size={14} /> Add to date
+                          <Plus size={14} /> Include today
                         </button>
                       </div>
                     )}
@@ -1147,16 +1367,25 @@ function App() {
                     </div>
                     <h3>A clear day, full of possibility.</h3>
                     <p>
-                      Add a few activities to this week’s plan (or include one for this date) and they’ll appear here, ready to track.
+                      Add a day-wise activity for this date or schedule recurring weekly activities on this weekday.
                     </p>
                     <div className="empty-actions">
-                      <button
-                        type="button"
-                        className="primary-button"
-                        onClick={() => setPage('plan')}
-                      >
-                        Build this week’s plan <ArrowRight size={15} />
-                      </button>
+                      <div className="empty-btn-pair">
+                        <button
+                          type="button"
+                          className="primary-button"
+                          onClick={() => setShowQuickAdd(true)}
+                        >
+                          <Plus size={15} /> Add Activity
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() => setPage('plan')}
+                        >
+                          Build weekly plan <ArrowRight size={15} />
+                        </button>
+                      </div>
                       {availableExtraItems.length > 0 && (
                         <div className="date-extra-inline">
                           <span className="select-wrap wide-select">
@@ -1165,7 +1394,7 @@ function App() {
                               value={extraActivityId}
                               onChange={(event) => setExtraActivityId(event.target.value)}
                             >
-                              <option value="">Or include one activity today…</option>
+                              <option value="">Or include a weekly activity today…</option>
                               {availableExtraItems.map((item) => (
                                 <option key={item.id} value={item.id}>
                                   {item.name}
@@ -1195,7 +1424,7 @@ function App() {
                 selectedDate={selectedDate}
                 selected={summary}
                 logs={logs}
-                getPlannedIdsForDateKey={getPlannedIdsForDateKey}
+                getPlannedEntriesForDateKey={getPlannedEntriesForDateKey}
               />
             </>
           )}
@@ -1205,7 +1434,11 @@ function App() {
               userId={session.user.id}
               items={items}
               plan={plan}
+              plans={plans}
+              overrides={overrides}
               weekStart={weekStart}
+              selectedDate={selectedDate}
+              onSelectDate={(nextDate) => setSelectedDate(nextDate)}
               onShiftWeek={(days) => setSelectedDate(toDateKey(addDays(selected, days)))}
               onReload={() => fetchRangeData(true)}
             />
@@ -1284,492 +1517,21 @@ function SetupScreen({ onOpenDownload }: { onOpenDownload: () => void }) {
   )
 }
 
-function PlanPage({
-  userId,
-  items,
-  plan,
-  weekStart,
-  onShiftWeek,
-  onReload,
-}: {
-  userId: string
-  items: WorkItem[]
-  plan?: Plan
-  weekStart: string
-  onShiftWeek: (days: number) => void
-  onReload: () => Promise<void>
-}) {
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [editName, setEditName] = useState('')
-  const [editDescription, setEditDescription] = useState('')
-  const [archiveTarget, setArchiveTarget] = useState<WorkItem | null>(null)
-  const [showArchived, setShowArchived] = useState(false)
-  const [rangeStart, setRangeStart] = useState(weekStart)
-  const [rangeEnd, setRangeEnd] = useState(() =>
-    toDateKey(addDays(fromDateKey(weekStart), 6)),
-  )
-  const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState('')
-  const [successNotice, setSuccessNotice] = useState('')
-
-  const selectedIds = plan?.weekly_plan_items.map((entry) => entry.work_item_id) ?? []
-  const active = items.filter((item) => !item.is_archived)
-  const archived = items.filter((item) => item.is_archived)
-
-  const setIncluded = async (item: WorkItem, checked: boolean) => {
-    if (!supabase || busy) return
-    setBusy(true)
-    setNotice('')
-    setSuccessNotice('')
-    try {
-      let planId = plan?.id
-      if (!planId) {
-        const { data, error } = await supabase
-          .from('weekly_plans')
-          .upsert({ user_id: userId, week_start: weekStart }, { onConflict: 'user_id,week_start' })
-          .select('id')
-          .single()
-        if (error) {
-          setNotice(formatSupabaseError(error))
-          return
-        }
-        planId = data.id
-      }
-
-      const result = checked
-        ? await supabase
-            .from('weekly_plan_items')
-            .upsert(
-              { weekly_plan_id: planId, work_item_id: item.id },
-              { onConflict: 'weekly_plan_id,work_item_id' },
-            )
-        : await supabase
-            .from('weekly_plan_items')
-            .delete()
-            .eq('weekly_plan_id', planId)
-            .eq('work_item_id', item.id)
-
-      if (result.error) {
-        setNotice(formatSupabaseError(result.error))
-      } else {
-        await onReload()
-      }
-    } catch (err) {
-      setNotice(formatSupabaseError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const addItem = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!supabase || busy || !name.trim()) return
-    setBusy(true)
-    setNotice('')
-    setSuccessNotice('')
-    try {
-      const { error } = await supabase.from('work_items').insert({
-        user_id: userId,
-        name: name.trim(),
-        description: description.trim() || null,
-      })
-      if (error) {
-        setNotice(formatSupabaseError(error))
-      } else {
-        setName('')
-        setDescription('')
-        await onReload()
-      }
-    } catch (err) {
-      setNotice(formatSupabaseError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const startEdit = (item: WorkItem) => {
-    setEditingId(item.id)
-    setEditName(item.name)
-    setEditDescription(item.description ?? '')
-    setNotice('')
-  }
-
-  const saveEdit = async (event: FormEvent, item: WorkItem) => {
-    event.preventDefault()
-    if (!supabase || busy || !editName.trim()) return
-    setBusy(true)
-    setNotice('')
-    setSuccessNotice('')
-    try {
-      const { error } = await supabase
-        .from('work_items')
-        .update({
-          name: editName.trim(),
-          description: editDescription.trim() || null,
-        })
-        .eq('id', item.id)
-      if (error) {
-        setNotice(formatSupabaseError(error))
-      } else {
-        setEditingId(null)
-        await onReload()
-      }
-    } catch (err) {
-      setNotice(formatSupabaseError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const archiveItem = async (item: WorkItem, isArchived: boolean) => {
-    if (!supabase || busy) return
-    setBusy(true)
-    setNotice('')
-    setSuccessNotice('')
-    try {
-      const { error } = await supabase
-        .from('work_items')
-        .update({ is_archived: isArchived })
-        .eq('id', item.id)
-      if (error) {
-        setNotice(formatSupabaseError(error))
-      } else {
-        setArchiveTarget(null)
-        await onReload()
-      }
-    } catch (err) {
-      setNotice(formatSupabaseError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const applyDateRangePlan = async () => {
-    if (!supabase || busy) return
-    setNotice('')
-    setSuccessNotice('')
-    if (!selectedIds.length) {
-      setNotice('Select at least one planned activity above before applying to a date range.')
-      return
-    }
-    const dates = enumerateDateRange(rangeStart, rangeEnd)
-    if (!dates.length) {
-      setNotice('Choose a valid start and end date (up to 93 days).')
-      return
-    }
-
-    setBusy(true)
-    try {
-      const rows = dates.flatMap((planDate) =>
-        selectedIds.map((workItemId) => ({
-          user_id: userId,
-          work_item_id: workItemId,
-          plan_date: planDate,
-          included: true,
-        })),
-      )
-      const { error } = await supabase
-        .from('daily_plan_overrides')
-        .upsert(rows, { onConflict: 'user_id,plan_date,work_item_id' })
-      if (error) {
-        setNotice(formatSupabaseError(error))
-      } else {
-        setSuccessNotice(
-          `Scheduled ${selectedIds.length} activities across ${dates.length} day${
-            dates.length === 1 ? '' : 's'
-          }.`,
-        )
-        await onReload()
-      }
-    } catch (err) {
-      setNotice(formatSupabaseError(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <>
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">A SIMPLE PLAN, REUSED EACH DAY</p>
-          <h1>Weekly plan</h1>
-          <p className="subheading">Choose the activities you want to make space for.</p>
-        </div>
-      </div>
-
-      <div className="plan-week-label">
-        <CalendarDays size={19} /> Week of{' '}
-        {new Intl.DateTimeFormat('en', {
-          month: 'long',
-          day: 'numeric',
-          year: 'numeric',
-        }).format(fromDateKey(weekStart))}
-        <span> · {selectedIds.length} planned</span>
-        <div className="week-shift-controls">
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Previous week"
-            onClick={() => onShiftWeek(-7)}
-          >
-            <ArrowLeft size={15} />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Next week"
-            onClick={() => onShiftWeek(7)}
-          >
-            <ArrowRight size={15} />
-          </button>
-        </div>
-      </div>
-
-      {notice && (
-        <div className="notice error-notice" role="alert">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice('')} aria-label="Dismiss">
-            <X size={15} />
-          </button>
-        </div>
-      )}
-
-      {successNotice && (
-        <div className="notice success-notice" role="status">
-          <span>{successNotice}</span>
-          <button type="button" onClick={() => setSuccessNotice('')} aria-label="Dismiss">
-            <X size={15} />
-          </button>
-        </div>
-      )}
-
-      <section className="work-panel plan-panel">
-        <div className="panel-title">
-          <div>
-            <h2>Your activities</h2>
-            <p>Reuse your list week to week. Archived items keep their history.</p>
-          </div>
-          <span className="item-count">{active.length} active</span>
-        </div>
-
-        {active.length ? (
-          active.map((item) =>
-            editingId === item.id ? (
-              <form
-                key={item.id}
-                className="plan-item plan-item-edit"
-                onSubmit={(event) => void saveEdit(event, item)}
-              >
-                <div className="add-item-fields">
-                  <input
-                    aria-label="Edit activity name"
-                    required
-                    value={editName}
-                    onChange={(event) => setEditName(event.target.value)}
-                  />
-                  <input
-                    aria-label="Edit activity description"
-                    placeholder="Description (optional)"
-                    value={editDescription}
-                    onChange={(event) => setEditDescription(event.target.value)}
-                  />
-                </div>
-                <div className="edit-actions">
-                  <button
-                    type="submit"
-                    className="primary-button compact"
-                    disabled={busy || !editName.trim()}
-                  >
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-button compact"
-                    disabled={busy}
-                    onClick={() => setEditingId(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div key={item.id} className="plan-item">
-                <label className="plan-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.includes(item.id)}
-                    onChange={(event) => void setIncluded(item, event.target.checked)}
-                    disabled={busy}
-                  />
-                  <span>
-                    <Check size={14} />
-                  </span>
-                </label>
-                <div className="plan-item-copy">
-                  <strong>{item.name}</strong>
-                  {item.description && <small>{item.description}</small>}
-                </div>
-                <button
-                  type="button"
-                  className="quiet-action"
-                  disabled={busy}
-                  title="Edit activity"
-                  aria-label={`Edit ${item.name}`}
-                  onClick={() => startEdit(item)}
-                >
-                  <Pencil size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="quiet-action"
-                  disabled={busy}
-                  title="Archive activity"
-                  aria-label={`Archive ${item.name}`}
-                  onClick={() => setArchiveTarget(item)}
-                >
-                  <Archive size={15} />
-                </button>
-              </div>
-            ),
-          )
-        ) : (
-          <div className="plan-empty">
-            Your activity list is empty. Add your first item below.
-          </div>
-        )}
-
-        <form className="add-item-form" onSubmit={(event) => void addItem(event)}>
-          <div className="add-item-fields">
-            <input
-              aria-label="Activity name"
-              required
-              placeholder="e.g. Read for 30 minutes"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <input
-              aria-label="Description"
-              placeholder="A short description (optional)"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </div>
-          <button type="submit" className="primary-button" disabled={busy || !name.trim()}>
-            <Plus size={16} /> Add activity
-          </button>
-        </form>
-      </section>
-
-      <section className="work-panel plan-panel range-panel">
-        <div className="panel-title">
-          <div>
-            <h2>Apply to a custom date range</h2>
-            <p>
-              Include the currently checked activities on specific dates without modifying other weeks.
-            </p>
-          </div>
-        </div>
-        <div className="range-controls">
-          <label className="field-label">
-            START DATE
-            <input
-              type="date"
-              className="text-input"
-              value={rangeStart}
-              onChange={(event) => setRangeStart(event.target.value)}
-            />
-          </label>
-          <label className="field-label">
-            END DATE
-            <input
-              type="date"
-              className="text-input"
-              value={rangeEnd}
-              onChange={(event) => setRangeEnd(event.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={busy || !selectedIds.length}
-            onClick={() => void applyDateRangePlan()}
-          >
-            Apply to range
-          </button>
-        </div>
-      </section>
-
-      {archived.length > 0 && (
-        <section className="work-panel plan-panel range-panel">
-          <div className="panel-title">
-            <div>
-              <h2>Archived activities</h2>
-              <p>Historical logs stay attached to these items.</p>
-            </div>
-            <button
-              type="button"
-              className="quiet-action"
-              onClick={() => setShowArchived((prev) => !prev)}
-            >
-              {showArchived ? 'Hide' : `Show (${archived.length})`}
-            </button>
-          </div>
-          {showArchived &&
-            archived.map((item) => (
-              <div key={item.id} className="plan-item">
-                <div className="plan-item-copy">
-                  <strong>{item.name}</strong>
-                  {item.description && <small>{item.description}</small>}
-                </div>
-                <button
-                  type="button"
-                  className="secondary-button compact"
-                  disabled={busy}
-                  onClick={() => void archiveItem(item, false)}
-                >
-                  <ArchiveRestore size={14} /> Restore
-                </button>
-              </div>
-            ))}
-        </section>
-      )}
-
-      <p className="page-note">
-        Your selected activities appear on each day of this week (unless skipped for a specific date). Daily logs remain attached to their original date.
-      </p>
-
-      <ConfirmDialog
-        open={Boolean(archiveTarget)}
-        title={`Archive "${archiveTarget?.name ?? ''}"?`}
-        message="This hides the activity from active selection while keeping all of your historical daily logs and performance statistics intact."
-        confirmLabel="Archive activity"
-        danger
-        busy={busy}
-        onConfirm={() => archiveTarget && void archiveItem(archiveTarget, true)}
-        onCancel={() => setArchiveTarget(null)}
-      />
-    </>
-  )
-}
-
 function Comparison({
   selectedDate,
   selected,
   logs,
-  getPlannedIdsForDateKey,
+  getPlannedEntriesForDateKey,
 }: {
   selectedDate: string
   selected: ReturnType<typeof summarizeDay>
   logs: Log[]
-  getPlannedIdsForDateKey: (dateKey: string, dateLogs: Log[]) => string[]
+  getPlannedEntriesForDateKey: (dateKey: string, dateLogs: Log[]) => PlannedActivity[]
 }) {
   const prevKey = toDateKey(addDays(fromDateKey(selectedDate), -1))
   const prevLogs = logs.filter((log) => log.log_date === prevKey)
-  const prevIds = getPlannedIdsForDateKey(prevKey, prevLogs)
-  const previous = summarizeDay(prevIds, prevLogs)
+  const prevEntries = getPlannedEntriesForDateKey(prevKey, prevLogs)
+  const previous = summarizeDay(prevEntries, prevLogs)
 
   if (!previous.recorded) {
     return (
@@ -1841,6 +1603,7 @@ function PerformancePage({
     completed: number
     unfinished: number
     duration: number
+    estimatedDuration: number
     recorded: boolean
   }>
   weekLogs: Log[]

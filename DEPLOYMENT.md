@@ -57,7 +57,7 @@ This ensures email confirmation links and password reset links redirect users ba
 
 Daymark includes a public download route at `/download`:
 
-- Serves the signed release APK from `public/downloads/daymark-v1.1.0.apk` (accessible at `https://personal-tracker-a633.vercel.app/downloads/daymark-v1.1.0.apk`).
+- Serves the signed release APK from `public/downloads/daymark-v2.0.0.apk` (accessible at `https://personal-tracker-nine-murex-71.vercel.app/downloads/daymark-v2.0.0.apk`).
 - Displays the current version, release date, file size, SHA-256 checksum, installation steps, update instructions, and security notice.
 
 ---
